@@ -146,16 +146,24 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
       final ImagePicker picker = ImagePicker();
       final XFile? photo = await picker.pickImage(
         source: ImageSource.camera,
-        preferredCameraDevice: CameraDevice.front,
+        preferredCameraDevice: CameraDevice.rear,
         imageQuality: 50,
       );
       if (photo != null) {
         final Uint8List bytes = await photo.readAsBytes();
         final Uint8List? compressed = await _compressBytes(bytes);
-        setState(() {
-          _livePhotoImage = compressed;
-          _livePhotoCaptured = true;
-        });
+        final Uint8List finalBytes = compressed ?? bytes;
+        if (!mounted) return;
+        final bool? confirmed = await _showLivePhotoPreviewDialog(finalBytes);
+        if (confirmed == true && mounted) {
+          setState(() {
+            _livePhotoImage = finalBytes;
+            _livePhotoCaptured = true;
+          });
+        } else if (confirmed == false && mounted) {
+          // Retake requested
+          await _captureLivePhoto();
+        }
       }
     } catch (e) {
       debugPrint("Error picking photo: $e");
@@ -294,12 +302,13 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                       const SizedBox(height: 24),
                       _buildCaptureCard(
                         title: 'Live Photo',
-                        subtitle: _livePhotoCaptured ? 'Captured' : 'Required',
+                        subtitle: _livePhotoCaptured ? 'Captured • Tap photo to preview' : 'Required',
                         icon: Icons.camera_alt,
                         isCompleted: _livePhotoCaptured,
                         buttonText: 'Capture',
                         imageBytes: _livePhotoImage,
                         onPressed: _captureLivePhoto,
+                        onPreview: _livePhotoImage != null ? () => _showFullLivePhoto(_livePhotoImage!) : null,
                       ),
                       const SizedBox(height: 12),
                       Row(
@@ -407,15 +416,150 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
     ])));
   }
 
-  Widget _buildCaptureCard({required String title, required String subtitle, required IconData icon, required bool isCompleted, required String buttonText, required VoidCallback? onPressed, bool isScanning = false, VoidCallback? onCancel, Uint8List? imageBytes}) {
+  void _showFullLivePhoto(Uint8List bytes) {
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: Colors.transparent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              padding: const EdgeInsets.all(6),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 450),
+                  child: Image.memory(bytes, fit: BoxFit.contain),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            IconButton(
+              icon: const Icon(Icons.close, color: Colors.white, size: 32),
+              onPressed: () => Navigator.pop(context),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<bool?> _showLivePhotoPreviewDialog(Uint8List bytes) {
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => Dialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'LIVE PHOTO PREVIEW',
+                style: GoogleFonts.outfit(
+                  fontSize: 15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 360),
+                  child: Image.memory(bytes, fit: BoxFit.contain),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => Navigator.pop(context, false),
+                      icon: const Icon(Icons.refresh, size: 18),
+                      label: Text(
+                        'RETAKE',
+                        style: GoogleFonts.outfit(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: () => Navigator.pop(context, true),
+                      icon: const Icon(Icons.check, size: 18, color: Colors.white),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green,
+                      ),
+                      label: Text(
+                        'USE PHOTO',
+                        style: GoogleFonts.outfit(
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCaptureCard({required String title, required String subtitle, required IconData icon, required bool isCompleted, required String buttonText, required VoidCallback? onPressed, bool isScanning = false, VoidCallback? onCancel, Uint8List? imageBytes, VoidCallback? onPreview}) {
     final Color accent = isCompleted ? Colors.green : Colors.red;
     return _buildHudCard(child: Row(children: [
-      Container(width: 48, height: 48, decoration: BoxDecoration(color: accent.withOpacity(0.1), shape: BoxShape.circle, image: imageBytes != null ? DecorationImage(image: MemoryImage(imageBytes), fit: BoxFit.cover) : null), child: imageBytes == null ? Icon(isCompleted ? Icons.check : icon, color: accent, size: 20) : null),
+      GestureDetector(
+        onTap: imageBytes != null ? onPreview : null,
+        child: Stack(
+          alignment: Alignment.bottomRight,
+          children: [
+            Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: accent.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: accent.withOpacity(0.4)),
+                image: imageBytes != null
+                    ? DecorationImage(image: MemoryImage(imageBytes), fit: BoxFit.cover)
+                    : null,
+              ),
+              child: imageBytes == null
+                  ? Icon(isCompleted ? Icons.check : icon, color: accent, size: 22)
+                  : null,
+            ),
+            if (imageBytes != null && onPreview != null)
+              Container(
+                padding: const EdgeInsets.all(2),
+                decoration: const BoxDecoration(
+                  color: Colors.black54,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.zoom_in, color: Colors.white, size: 12),
+              ),
+          ],
+        ),
+      ),
       const SizedBox(width: 16),
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(title, style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 14)),
         Text(subtitle, style: GoogleFonts.outfit(fontSize: 11, color: isCompleted ? Colors.green : Theme.of(context).textTheme.bodySmall?.color)),
       ])),
+      if (imageBytes != null && onPreview != null)
+        IconButton(
+          onPressed: onPreview,
+          tooltip: 'Preview Photo',
+          icon: Icon(Icons.visibility, color: Theme.of(context).primaryColor),
+        ),
       ElevatedButton(
         onPressed: isScanning ? onCancel : onPressed,
         style: ElevatedButton.styleFrom(

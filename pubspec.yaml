@@ -22,7 +22,7 @@ dependencies:
   path_provider: ^2.1.5
   permission_handler: ^12.0.3
   shared_preferences: ^2.3.2
-  sqflite: ^2.4.1
+  sqflite: 2.3.3+2
 
   get: any
   hive: ^2.2.3
