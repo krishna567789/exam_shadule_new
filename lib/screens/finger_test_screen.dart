@@ -420,53 +420,7 @@ class _FingerTestScreenState extends State<FingerTestScreen> {
               ),
               const SizedBox(height: 30),
               // Scan Button
-              Container(
-                height: 52,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(8),
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF1976D2), Color(0xFF2196F3)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: primaryBlue.withOpacity(0.3),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: ElevatedButton.icon(
-                  onPressed: _isScanning ? null : _captureFingerprint,
-                  icon: _isScanning
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.touch_app, color: Colors.white),
-                  label: Text(
-                    _isScanning
-                        ? 'SCANNING SENSOR...'
-                        : 'START FINGERPRINT CAPTURE',
-                    style: GoogleFonts.outfit(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                      letterSpacing: 1.0,
-                    ),
-                  ),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.transparent,
-                    shadowColor: Colors.transparent,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                  ),
-                ),
-              ),
+
               if (_errorCode != null) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -480,6 +434,56 @@ class _FingerTestScreenState extends State<FingerTestScreen> {
                 ),
               ],
             ],
+          ),
+        ),
+      ),
+      bottomNavigationBar:   SafeArea(
+        child: Container(
+          margin: EdgeInsets.symmetric(horizontal: 10,vertical: 10),
+          height: 52,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            gradient: const LinearGradient(
+              colors: [Color(0xFF1976D2), Color(0xFF2196F3)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: primaryBlue.withOpacity(0.3),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: ElevatedButton.icon(
+            onPressed: _isScanning ? null : _captureFingerprint,
+            icon: _isScanning
+                ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                  strokeWidth: 2, color: Colors.white),
+            )
+                : const Icon(Icons.touch_app, color: Colors.white),
+            label: Text(
+              _isScanning
+                  ? 'SCANNING SENSOR...'
+                  : 'START FINGERPRINT CAPTURE',
+              style: GoogleFonts.outfit(
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+                letterSpacing: 1.0,
+              ),
+            ),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.transparent,
+              shadowColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
           ),
         ),
       ),

@@ -122,12 +122,7 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                   border: Border.all(color: Colors.green, width: 2),
                 ),
                 child: ClipOval(
-                  child: _buildPreviewImage(
-                    base64Data: student['livePhotoBase64'],
-                    urlData: student['livePhoto'],
-                    localPath: student['localLivePhotoPath'],
-                    fallbackIcon: Icons.person,
-                  ),
+                  child: _buildStudentAvatar(student),
                 ),
               ),
               const SizedBox(height: 16),
@@ -173,6 +168,15 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                           id: (student['id'] ?? student['_id'] ?? '').toString(),
                           name: (student['name'] ?? 'N/A').toString(),
                           rollNo: (student['rollNo'] ?? student['rollno'] ?? 'N/A').toString(),
+                          fatherName: student['fatherName']?.toString(),
+                          motherName: student['motherName']?.toString(),
+                          email: student['email']?.toString(),
+                          mobile: student['mobile']?.toString(),
+                          address: student['address']?.toString(),
+                          photo: student['photo']?.toString(),
+                          thumbnail: student['thumbnail']?.toString(),
+                          localPhotoPath: student['localPhotoPath']?.toString(),
+                          localThumbPath: student['localThumbPath']?.toString(),
                           status: CandidateStatus.present,
                         );
                         Navigator.push(
@@ -662,30 +666,7 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                       final student = filteredStudents[index];
                       final bool isPresent = student['attendanceStatus'] == true;
                       
-                      Widget leadingWidget;
-                      String? localPath = (student['localThumbPath'] ?? student['localPhotoPath'])?.toString();
-                      String? networkUrl = (student['thumbnail'] ?? student['photo'])?.toString();
-                      
-                      if (localPath != null && File(localPath).existsSync()) {
-                         leadingWidget = Image.file(File(localPath), fit: BoxFit.cover);
-                      } else if (networkUrl != null && networkUrl.startsWith('http')) {
-                         leadingWidget = Image.network(
-                           networkUrl, 
-                           fit: BoxFit.cover,
-                           errorBuilder: (context, error, stackTrace) => _buildInitialsWidget(student),
-                           loadingBuilder: (context, child, loadingProgress) {
-                             if (loadingProgress == null) return child;
-                             return Center(child: CircularProgressIndicator(
-                               strokeWidth: 2, 
-                               value: loadingProgress.expectedTotalBytes != null 
-                                 ? loadingProgress.cumulativeBytesLoaded / loadingProgress.expectedTotalBytes! 
-                                 : null,
-                             ));
-                           },
-                         );
-                      } else {
-                         leadingWidget = _buildInitialsWidget(student);
-                      }
+                      Widget leadingWidget = _buildStudentAvatar(student);
 
                       return GestureDetector(
                         onTap: () => _navigateToEnrollment(student),
@@ -1148,6 +1129,64 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildStudentAvatar(Map<String, dynamic> student) {
+    // 1. Check local file paths
+    final List<String?> localPaths = [
+      student['localPhotoPath']?.toString(),
+      student['localThumbPath']?.toString(),
+      student['photo']?.toString(),
+      student['thumbnail']?.toString(),
+    ];
+
+    for (var path in localPaths) {
+      if (path != null && path.isNotEmpty && !path.startsWith('http') && !path.startsWith('data:image')) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            return Image.file(file, fit: BoxFit.cover);
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 2. Check network URLs or base64 strings
+    final List<String?> networkUrls = [
+      student['photo']?.toString(),
+      student['thumbnail']?.toString(),
+    ];
+
+    for (var url in networkUrls) {
+      if (url != null && url.isNotEmpty) {
+        if (url.startsWith('http://') || url.startsWith('https://')) {
+          return Image.network(
+            url,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => _buildInitialsWidget(student),
+            loadingBuilder: (context, child, loadingProgress) {
+              if (loadingProgress == null) return child;
+              return Center(
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  value: loadingProgress.expectedTotalBytes != null
+                      ? loadingProgress.cumulativeBytesLoaded /
+                          loadingProgress.expectedTotalBytes!
+                      : null,
+                ),
+              );
+            },
+          );
+        } else if (url.startsWith('data:image')) {
+          try {
+            String base64Str = url.split(',').last;
+            return Image.memory(base64Decode(base64Str), fit: BoxFit.cover);
+          } catch (_) {}
+        }
+      }
+    }
+
+    return _buildInitialsWidget(student);
   }
 
   Widget _buildHudCard({

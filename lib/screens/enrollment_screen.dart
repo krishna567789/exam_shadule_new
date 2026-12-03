@@ -274,13 +274,20 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                       _buildHudCard(
                         child: Row(
                           children: [
-                            Container(
-                              width: 56, height: 56,
-                              decoration: BoxDecoration(
-                                color: Theme.of(context).primaryColor.withOpacity(0.1),
-                                borderRadius: BorderRadius.circular(8),
+                            GestureDetector(
+                              onTap: _showFullPhoto,
+                              child: Container(
+                                width: 56, height: 56,
+                                decoration: BoxDecoration(
+                                  color: Theme.of(context).primaryColor.withOpacity(0.1),
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: Theme.of(context).primaryColor.withOpacity(0.3),
+                                    width: 1,
+                                  ),
+                                ),
+                                child: ClipRRect(borderRadius: BorderRadius.circular(8), child: _buildReferencePhoto()),
                               ),
-                              child: ClipRRect(borderRadius: BorderRadius.circular(8), child: _buildReferencePhoto()),
                             ),
                             const SizedBox(width: 16),
                             Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -388,47 +395,266 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
   }
 
   Widget _buildReferencePhoto() {
-    if (widget.candidate.localPhotoPath != null && File(widget.candidate.localPhotoPath!).existsSync()) {
-      return Image.file(File(widget.candidate.localPhotoPath!), fit: BoxFit.cover);
-    } else if (widget.candidate.photo != null && widget.candidate.photo!.startsWith('http')) {
-      return Image.network(widget.candidate.photo!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => _buildInitials());
+    // 1. Check local file paths
+    final List<String?> possibleLocalPaths = [
+      widget.candidate.localPhotoPath,
+      widget.candidate.localThumbPath,
+      widget.candidate.photo,
+      widget.candidate.thumbnail,
+    ];
+
+    for (var path in possibleLocalPaths) {
+      if (path != null && path.isNotEmpty && !path.startsWith('http') && !path.startsWith('data:image')) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) {
+            return Image.file(file, fit: BoxFit.cover);
+          }
+        } catch (_) {}
+      }
     }
+
+    // 2. Check network URLs or base64 strings
+    final List<String?> possibleUrls = [
+      widget.candidate.photo,
+      widget.candidate.thumbnail,
+    ];
+
+    for (var url in possibleUrls) {
+      if (url != null && url.isNotEmpty) {
+        if (url.startsWith('http://') || url.startsWith('https://')) {
+          return Image.network(
+            url,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => _buildInitials(),
+            loadingBuilder: (context, child, loadingProgress) {
+              if (loadingProgress == null) return child;
+              return Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    value: loadingProgress.expectedTotalBytes != null
+                        ? loadingProgress.cumulativeBytesLoaded /
+                            loadingProgress.expectedTotalBytes!
+                        : null,
+                  ),
+                ),
+              );
+            },
+          );
+        } else if (url.startsWith('data:image')) {
+          try {
+            String base64Str = url.split(',').last;
+            return Image.memory(base64Decode(base64Str), fit: BoxFit.cover);
+          } catch (_) {}
+        }
+      }
+    }
+
     return _buildInitials();
   }
 
   Widget _buildInitials() {
-    return Center(child: Text(widget.candidate.name.substring(0, 2).toUpperCase(), style: GoogleFonts.outfit(color: const Color(0xFF1976D2), fontWeight: FontWeight.bold)));
+    String initials = widget.candidate.name.trim().isNotEmpty
+        ? (widget.candidate.name.trim().length >= 2
+            ? widget.candidate.name.trim().substring(0, 2).toUpperCase()
+            : widget.candidate.name.trim().substring(0, 1).toUpperCase())
+        : 'CN';
+    return Center(
+      child: Text(
+        initials,
+        style: GoogleFonts.outfit(
+          color: const Color(0xFF1976D2),
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
   }
 
   void _showFullPhoto() {
-    showDialog(context: context, builder: (context) => Dialog(backgroundColor: Colors.transparent, child: Column(mainAxisSize: MainAxisSize.min, children: [
-      Container(decoration: BoxDecoration(color: Theme.of(context).cardTheme.color, borderRadius: BorderRadius.circular(12)), padding: const EdgeInsets.all(4), child: ClipRRect(borderRadius: BorderRadius.circular(8), child: ConstrainedBox(constraints: const BoxConstraints(maxHeight: 400), child: _buildReferencePhoto()))),
-      IconButton(icon: const Icon(Icons.close, color: Colors.white, size: 32), onPressed: () => Navigator.pop(context))
-    ])));
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: Colors.transparent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Theme.of(context).primaryColor, width: 2),
+              ),
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Candidate Reference Photo',
+                    style: GoogleFonts.outfit(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Theme.of(context).textTheme.titleMedium?.color,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 400),
+                      child: _buildReferencePhoto(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            IconButton(
+              icon: const Icon(Icons.close, color: Colors.white, size: 32),
+              onPressed: () => Navigator.pop(context),
+            )
+          ],
+        ),
+      ),
+    );
   }
 
-  Widget _buildCaptureCard({required String title, required String subtitle, required IconData icon, required bool isCompleted, required String buttonText, required VoidCallback? onPressed, bool isScanning = false, VoidCallback? onCancel, Uint8List? imageBytes}) {
-    final Color accent = isCompleted ? Colors.green : Colors.red;
-    return _buildHudCard(child: Row(children: [
-      Container(width: 48, height: 48, decoration: BoxDecoration(color: accent.withOpacity(0.1), shape: BoxShape.circle, image: imageBytes != null ? DecorationImage(image: MemoryImage(imageBytes), fit: BoxFit.cover) : null), child: imageBytes == null ? Icon(isCompleted ? Icons.check : icon, color: accent, size: 20) : null),
-      const SizedBox(width: 16),
-      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(title, style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 14)),
-        Text(subtitle, style: GoogleFonts.outfit(fontSize: 11, color: isCompleted ? Colors.green : Theme.of(context).textTheme.bodySmall?.color)),
-      ])),
-      ElevatedButton(
-        onPressed: isScanning ? onCancel : onPressed,
-        style: ElevatedButton.styleFrom(
-          backgroundColor: isCompleted ? Colors.orange.withOpacity(0.1) : null,
-          foregroundColor: isCompleted ? Colors.orange : null,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          minimumSize: const Size(60, 32),
+  void _showLivePhotoPreview() {
+    if (_livePhotoImage == null) return;
+    showDialog(
+      context: context,
+      builder: (context) => Dialog(
+        backgroundColor: Colors.transparent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).cardTheme.color,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: Colors.green, width: 2),
+              ),
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Live Photo Preview',
+                    style: GoogleFonts.outfit(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Theme.of(context).textTheme.titleMedium?.color,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 400),
+                      child: Image.memory(_livePhotoImage!, fit: BoxFit.contain),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            IconButton(
+              icon: const Icon(Icons.close, color: Colors.white, size: 32),
+              onPressed: () => Navigator.pop(context),
+            )
+          ],
         ),
-        child: isScanning 
-          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.red)) 
-          : Text(isCompleted ? 'RE-CAPTURE' : buttonText, style: GoogleFonts.outfit(fontSize: 9.5, fontWeight: FontWeight.bold))
       ),
-    ]));
+    );
+  }
+
+  Widget _buildCaptureCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required bool isCompleted,
+    required String buttonText,
+    required VoidCallback? onPressed,
+    bool isScanning = false,
+    VoidCallback? onCancel,
+    Uint8List? imageBytes,
+  }) {
+    final Color accent = isCompleted ? Colors.green : Colors.red;
+    return _buildHudCard(
+      child: Row(
+        children: [
+          GestureDetector(
+            onTap: imageBytes != null ? _showLivePhotoPreview : null,
+            child: Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: accent.withOpacity(0.1),
+                shape: BoxShape.circle,
+                border: imageBytes != null ? Border.all(color: Colors.green, width: 2) : null,
+                image: imageBytes != null
+                    ? DecorationImage(
+                        image: MemoryImage(imageBytes),
+                        fit: BoxFit.cover,
+                      )
+                    : null,
+              ),
+              child: imageBytes == null
+                  ? Icon(isCompleted ? Icons.check : icon, color: accent, size: 20)
+                  : null,
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: GestureDetector(
+              onTap: imageBytes != null ? _showLivePhotoPreview : null,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 14)),
+                  Row(
+                    children: [
+                      Text(
+                        subtitle,
+                        style: GoogleFonts.outfit(
+                          fontSize: 11,
+                          color: isCompleted ? Colors.green : Theme.of(context).textTheme.bodySmall?.color,
+                        ),
+                      ),
+                      if (imageBytes != null) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          '(Tap to preview)',
+                          style: GoogleFonts.outfit(
+                            fontSize: 10,
+                            color: const Color(0xFF2196F3),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: isScanning ? onCancel : onPressed,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: isCompleted ? Colors.orange.withOpacity(0.1) : null,
+              foregroundColor: isCompleted ? Colors.orange : null,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: const Size(60, 32),
+            ),
+            child: isScanning
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.red))
+                : Text(isCompleted ? 'RE-CAPTURE' : buttonText, style: GoogleFonts.outfit(fontSize: 9.5, fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget _buildGridCaptureCard({required String title, required String subtitle, required IconData icon, required bool isCompleted, required String buttonText, required VoidCallback? onPressed, bool isScanning = false, VoidCallback? onCancel, Uint8List? imageBytes}) {
