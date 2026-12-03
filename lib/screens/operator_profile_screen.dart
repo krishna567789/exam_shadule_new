@@ -5,7 +5,9 @@ import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import '../utils/app_theme.dart';
+import '../controller/login_controller.dart';
 import '../controller/user_profile_controller.dart';
+import '../services/storage_service.dart';
 import 'login_screen.dart';
 
 class OperatorProfileScreen extends StatefulWidget {
@@ -84,8 +86,11 @@ class _OperatorProfileScreenState extends State<OperatorProfileScreen> {
   }
 
   void _handleLogout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.clear();
+    if (Get.isRegistered<LoginController>()) {
+      await Get.find<LoginController>().logout();
+      return;
+    }
+    await StorageService.to.clearAll();
     Get.offAll(() => const LoginScreen());
   }
 

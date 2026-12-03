@@ -202,6 +202,15 @@ class UserProfileController extends GetxController {
         await prefs.setString('operator_name', nameController.text.trim());
         await prefs.setString('father_name', fatherController.text.trim());
         await prefs.setString('operator_phone', mobileController.text.trim());
+        if (emailController.text.trim().isNotEmpty) {
+          await prefs.setString(StorageService.keyOperatorEmail, emailController.text.trim());
+        }
+        if (addressController.text.trim().isNotEmpty) {
+          await prefs.setString(StorageService.keyOperatorAddress, addressController.text.trim());
+        }
+        if ((prefs.getString(StorageService.keyOperatorRole) ?? '').isEmpty) {
+          await prefs.setString(StorageService.keyOperatorRole, 'operator');
+        }
         await prefs.setString('operator_city_state',
             "${cityController.text.trim()}, ${stateController.text.trim()}");
         await StorageService.to.setString(StorageService.keyCenterCode, json.decode(response.body)['data']['centerCode']);

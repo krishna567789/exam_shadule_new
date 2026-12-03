@@ -201,14 +201,18 @@ class _SessionSetupScreenState extends State<SessionSetupScreen> {
                       ),
                       const SizedBox(height: 4),
                       Obx(() {
-                        String name = _dashboardController.centerName.value;
-                        if (name.isEmpty || name == 'No Name Found') {
-                          name = _downloadController.centerName.value;
+                        String opName = _dashboardController.operatorName.value.trim().toLowerCase();
+                        String name = _dashboardController.centerName.value.trim();
+                        if (name.isEmpty || name == 'No Name Found' || (opName.isNotEmpty && name.toLowerCase() == opName)) {
+                          name = _downloadController.centerName.value.trim();
                         }
-                        if (name.isEmpty || name == 'No Name Found') {
+                        if (name.isEmpty || name == 'No Name Found' || (opName.isNotEmpty && name.toLowerCase() == opName)) {
                           name = StorageService.to
-                                  .getString(StorageService.keyCenterName) ??
+                                  .getString(StorageService.keyCenterName)?.trim() ??
                               '';
+                        }
+                        if (opName.isNotEmpty && name.toLowerCase() == opName) {
+                          name = '';
                         }
                         return Text(
                           name.isNotEmpty && name != 'No Name Found'

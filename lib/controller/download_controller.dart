@@ -107,15 +107,25 @@ class DownloadController extends BaseController {
 
         // ── Save operator / exam / shift / center ──
         final op = responseData['operator'];
-        if (op != null) {
-          await StorageService.to.setString(StorageService.keyOperatorIdDb, op['id'] ?? '');
-          await StorageService.to.setString(StorageService.keyOperatorEmail, op['email'] ?? '');
-          await StorageService.to.setString('operator_role', op['role'] ?? '');
-          await StorageService.to.setString('exam_id', op['examId'] ?? '');
-          await StorageService.to.setString('shift_id', op['shiftId'] ?? '');
-          await StorageService.to.setString('center_id', op['centerId'] ?? '');
-          await StorageService.to.setString(StorageService.keyCenterCode, op['centerCode'] ?? '');
-          await StorageService.to.setString(StorageService.keyCenterName, op['centerName'] ?? '');
+        if (op != null && op is Map) {
+          Future<void> saveIfPresent(String key, dynamic val) async {
+            final s = val?.toString().trim() ?? '';
+            if (s.isNotEmpty && s.toLowerCase() != 'null') {
+              await StorageService.to.setString(key, s);
+            }
+          }
+
+          await saveIfPresent(StorageService.keyOperatorIdDb, op['id'] ?? op['_id']);
+          await saveIfPresent(StorageService.keyOperatorEmail, op['email']);
+          await saveIfPresent(
+            StorageService.keyOperatorRole,
+            op['role'] ?? op['userType'] ?? op['user_type'],
+          );
+          await saveIfPresent('exam_id', op['examId']);
+          await saveIfPresent('shift_id', op['shiftId']);
+          await saveIfPresent('center_id', op['centerId']);
+          await saveIfPresent(StorageService.keyCenterCode, op['centerCode']);
+          await saveIfPresent(StorageService.keyCenterName, op['centerName']);
         }
 
         final examData = responseData['exam'];

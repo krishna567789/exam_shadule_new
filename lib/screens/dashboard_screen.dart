@@ -143,15 +143,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _buildAppDetailRow(
-                        "Exam Name:", _dashboardController.examName.value),
+                        "Center Name:",
+                        _dashboardController.centerName.value.isNotEmpty
+                            ? _dashboardController.centerName.value
+                            : (StorageService.to.getString(StorageService.keyCenterName) ?? "N/A")),
+                    const SizedBox(height: 8),
+                    _buildAppDetailRow(
+                        "Exam Name:",
+                        _dashboardController.examName.value.isNotEmpty
+                            ? _dashboardController.examName.value
+                            : (StorageService.to.getString(StorageService.keyExamName) ?? "N/A")),
                     const SizedBox(height: 8),
                     _buildAppDetailRow(
                         "Centre Code:", _dashboardController.centerCode.value),
                     const SizedBox(height: 8),
                     _buildAppDetailRow(
                         "Shift:",
-                        StorageService.to.getString(StorageService.keyShift) ??
-                            "1"),
+                        _dashboardController.shiftDisplay.value.isNotEmpty &&
+                                _dashboardController.shiftDisplay.value != 'N/A'
+                            ? _dashboardController.shiftDisplay.value
+                            : (StorageService.to.getString(StorageService.keyShift) ?? "N/A")),
                   ],
                 ),
               ),

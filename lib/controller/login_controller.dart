@@ -10,9 +10,26 @@ import '../services/storage_service.dart';
 import 'base_controller.dart';
 import 'dashboard_controller.dart';
 import 'download_controller.dart';
+import 'user_profile_controller.dart';
 
 class LoginController extends BaseController {
   
+  String _cleanShiftName(dynamic rawVal) {
+    if (rawVal == null) return '';
+    if (rawVal is Map) {
+      var sVal = rawVal['shift'] ?? rawVal['shiftCode'] ?? rawVal['shiftName'] ?? rawVal['name'] ?? rawVal['code'];
+      if (sVal != null) return sVal.toString().trim();
+    }
+    String str = rawVal.toString().trim();
+    if (str.startsWith('{') && str.contains('shift')) {
+      final match = RegExp(r'(?:shiftCode|shiftName|shift):\s*([^,}]+)').firstMatch(str);
+      if (match != null) {
+        return match.group(1)?.trim() ?? '';
+      }
+    }
+    return str;
+  }
+
   String? _extractValue(List<dynamic> targets, List<String> keys) {
     for (var target in targets) {
       if (target is Map) {
@@ -78,11 +95,17 @@ class LoginController extends BaseController {
 
         // Save session data from login response flexibly (handling all potential backend formats)
         var data = loginData['data'];
-        final targets = [
+        var centerObj = data is Map ? (data['center'] ?? data['examCenter']) : loginData['center'];
+
+        final centerTargets = [
+          centerObj,
           data,
           loginData,
-          data is Map ? data['center'] : null,
-          loginData['center'],
+        ];
+
+        final generalTargets = [
+          data,
+          loginData,
           data is Map ? data['operator'] : null,
           loginData['operator'],
           data is Map ? data['user'] : null,
@@ -93,13 +116,16 @@ class LoginController extends BaseController {
           loginData['shift'],
         ];
 
-        String? centerCode = _extractValue(targets, ['centerCode', 'center_code', 'center_id', 'centerId', 'code', 'centercode']);
-        String? centerName = _extractValue(targets, ['centerName', 'center_name', 'name', 'centername', 'school_name', 'schoolName']);
-        String? examName = _extractValue(targets, ['examName', 'exam_name', 'exam', 'exam_title', 'examTitle']);
-        String? shiftName = _extractValue(targets, ['shift', 'shiftName', 'shift_name']);
-        String? shiftStartTime = _extractValue(targets, ['shift_start_time', 'shiftStartTime', 'shiftStart', 'shift_start', 'startTime', 'start_time']);
-        String? shiftEndTime = _extractValue(targets, ['shift_end_time', 'shiftEndTime', 'shiftEnd', 'shift_end', 'endTime', 'end_time']);
-        String? capacityStr = _extractValue(targets, ['capacity', 'centerCapacity', 'center_capacity']);
+        String? centerCode = _extractValue(centerTargets, ['centerCode', 'center_code', 'center_id', 'centerId', 'code', 'centercode']);
+        String? centerName = _extractValue(centerTargets, ['centerName', 'center_name', 'centername', 'school_name', 'schoolName']);
+        String? examName = _extractValue(generalTargets, ['examName', 'exam_name', 'exam', 'exam_title', 'examTitle']);
+        var rawShift = data is Map ? (data['shift'] ?? loginData['shift']) : null;
+        String? shiftName = _cleanShiftName(rawShift ?? _extractValue(generalTargets, ['shiftName', 'shift_name', 'shiftCode', 'shift_code']));
+        String? shiftStartTime = _extractValue([rawShift, data, loginData], ['shift_start_time', 'shiftStartTime', 'shiftStart', 'shift_start', 'startTime', 'start_time']);
+        String? shiftEndTime = _extractValue([rawShift, data, loginData], ['shift_end_time', 'shiftEndTime', 'shiftEnd', 'shift_end', 'endTime', 'end_time']);
+        String? capacityStr = _extractValue(centerTargets, ['capacity', 'centerCapacity', 'center_capacity']);
+        String? loginEmail = _extractValue(generalTargets, ['email', 'operatorEmail', 'operator_email']);
+        String? loginRole = _extractValue(generalTargets, ['role', 'userType', 'user_type', 'operatorRole', 'operator_role']);
 
         print("--- EXTRACTED LOGIN DATA ---");
         print("centerCode: $centerCode");
@@ -133,6 +159,12 @@ class LoginController extends BaseController {
           if (cap != null) {
             await StorageService.to.setInt(StorageService.keyCenterCapacity, cap);
           }
+        }
+        if (loginEmail != null && loginEmail.contains('@')) {
+          await StorageService.to.saveOperatorEmail(loginEmail);
+        }
+        if (loginRole != null && loginRole.isNotEmpty) {
+          await StorageService.to.setString(StorageService.keyOperatorRole, loginRole);
         }
 
         // 2. Check Profile API
@@ -186,8 +218,11 @@ class LoginController extends BaseController {
 
           var profile = data['profile'];
           if (profile != null) {
-            if (profile['id'] != null) {
-              await StorageService.to.setString(StorageService.keyOperatorIdDb, profile['id'].toString());
+            if (profile['id'] != null || profile['_id'] != null) {
+              await StorageService.to.setString(StorageService.keyOperatorIdDb, (profile['id'] ?? profile['_id']).toString());
+            }
+            if (profile['operatorId'] != null && profile['operatorId'].toString().trim().isNotEmpty) {
+              await StorageService.to.saveLoginOperatorId(profile['operatorId'].toString().trim());
             }
             if (profile['name'] != null && profile['name'].toString().isNotEmpty) {
               await StorageService.to.setString(StorageService.keyOperatorName, profile['name'].toString());
@@ -198,37 +233,68 @@ class LoginController extends BaseController {
             if (profile['mobileNumber'] != null && profile['mobileNumber'].toString().isNotEmpty) {
               await StorageService.to.setString(StorageService.keyOperatorPhone, profile['mobileNumber'].toString());
             }
+            String? profileEmail = _extractValue([profile, data], ['email', 'operatorEmail', 'operator_email']);
+            if (profileEmail != null && profileEmail.isNotEmpty) {
+              await StorageService.to.saveOperatorEmail(profileEmail);
+            }
+            String? profileAddress = _extractValue([profile], ['address']);
+            if (profileAddress != null && profileAddress.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyOperatorAddress, profileAddress);
+            }
+            String? profileRole = _extractValue([profile, data], ['role', 'userType', 'user_type', 'operatorRole', 'operator_role']);
+            if (profileRole != null && profileRole.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyOperatorRole, profileRole);
+            }
+            String? profilePhoto = _extractValue([profile], ['photo']);
+            if (profilePhoto != null && profilePhoto.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyOperatorPhoto, profilePhoto);
+            }
+            String? aadharFront = _extractValue([profile], ['aadharFront']);
+            if (aadharFront != null && aadharFront.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyOperatorAadharFront, aadharFront);
+            }
+            String? aadharBack = _extractValue([profile], ['aadharBack']);
+            if (aadharBack != null && aadharBack.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyOperatorAadharBack, aadharBack);
+            }
             if (profile['city'] != null || profile['state'] != null) {
               await StorageService.to.setString(StorageService.keyOperatorCityState, "${profile['city'] ?? ''}, ${profile['state'] ?? ''}");
             }
 
-            // CRUCIAL: Only update Center details if profile explicitly provides a non-empty value!
-            String? profileCenterName = _extractValue([profile, data], ['centerName', 'center_name', 'name']);
+            // CRUCIAL: Only update Center details if explicitly provided as a center name, NEVER search plain 'name'!
+            var centerData = data is Map ? (data['center'] ?? profile['center']) : null;
+            String? profileCenterName = _extractValue([centerData, data], ['centerName', 'center_name', 'centername', 'school_name', 'schoolName']);
             if (profileCenterName != null && profileCenterName.isNotEmpty) {
               await StorageService.to.setString(StorageService.keyCenterName, profileCenterName);
             }
 
-            String? profileCenterCode = _extractValue([profile, data], ['centerCode', 'center_code', 'code']);
+            String? profileCenterCode = _extractValue([centerData, data, profile], ['centerCode', 'center_code', 'code']);
             if (profileCenterCode != null && profileCenterCode.isNotEmpty) {
               await StorageService.to.setString(StorageService.keyCenterCode, profileCenterCode);
             }
 
-            String? shiftName = _extractValue([profile, data], ['shift', 'shiftName', 'shift_name']);
-            String? examDate = _extractValue([profile, data], ['examDate', 'exam_date', 'date']);
-            String? timing = _extractValue([profile, data], ['timing', 'shiftTiming', 'shift_timing']);
+            var shiftData = data is Map ? (data['shift'] ?? profile['shift']) : null;
+            String cleanShiftName = _cleanShiftName(shiftData ?? _extractValue([profile, data], ['shiftName', 'shift_name', 'shiftCode']));
+            String? shiftStart = _extractValue([shiftData, profile, data], ['shiftStart', 'shift_start_time', 'shiftStart', 'startTime']);
+            String? shiftEnd = _extractValue([shiftData, profile, data], ['shiftEnd', 'shift_end_time', 'shiftEnd', 'endTime']);
 
-            String displayShift = shiftName ?? "";
-            if (examDate != null && examDate.isNotEmpty) displayShift = "$examDate - $displayShift";
-            if (timing != null && timing.isNotEmpty) displayShift += " ($timing)";
+            if (shiftStart != null && shiftStart.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyShiftStartTime, shiftStart);
+            }
+            if (shiftEnd != null && shiftEnd.isNotEmpty) {
+              await StorageService.to.setString(StorageService.keyShiftEndTime, shiftEnd);
+            }
 
-            if (displayShift.trim().isNotEmpty && displayShift.trim() != "N/A") {
-              await StorageService.to.setString(StorageService.keyShift, displayShift);
+            if (cleanShiftName.isNotEmpty && cleanShiftName.toLowerCase() != 'null') {
+              await StorageService.to.setString(StorageService.keyShift, cleanShiftName);
             }
           }
 
           // Sync data into controllers if already registered
           if (Get.isRegistered<DashboardController>()) {
-            Get.find<DashboardController>().getStoredData();
+            final dash = Get.find<DashboardController>();
+            dash.getStoredData();
+            dash.fetchOperatorProfile();
           }
           if (Get.isRegistered<DownloadController>()) {
             Get.find<DownloadController>().getStoredSessionData();
@@ -253,6 +319,21 @@ class LoginController extends BaseController {
   Future<void> logout() async {
     try {
       await StorageService.to.clearAll();
+      if (Get.isRegistered<DashboardController>()) {
+        Get.delete<DashboardController>(force: true);
+      }
+      if (Get.isRegistered<UserProfileController>()) {
+        Get.delete<UserProfileController>(force: true);
+      }
+      if (Get.isRegistered<DownloadController>()) {
+        final dl = Get.find<DownloadController>();
+        dl.centerCode.value = '';
+        dl.centerName.value = '';
+        dl.totalStudents.value = 0;
+        dl.shift.value = '';
+        dl.shiftStart.value = '';
+        dl.shiftEnd.value = '';
+      }
       Get.offAll(() => const LoginScreen());
       Get.snackbar("Logged Out", "Session terminated successfully.");
     } catch (e) {

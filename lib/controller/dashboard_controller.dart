@@ -16,6 +16,10 @@ class DashboardController extends GetxController {
   final RxString centerName = ''.obs;
   final RxString centerCode = ''.obs;
   final RxString examName = ''.obs;
+  final RxString shift = ''.obs;
+  final RxString shiftStart = ''.obs;
+  final RxString shiftEnd = ''.obs;
+  final RxString shiftDisplay = ''.obs;
   final RxString operatorName = ''.obs;
   final RxString operatorPhone = ''.obs;
   final RxString operatorEmail = ''.obs;
@@ -71,7 +75,58 @@ class DashboardController extends GetxController {
     super.onClose();
   }
 
+  String _cleanShiftName(dynamic rawVal) {
+    if (rawVal == null) return '';
+    if (rawVal is Map) {
+      var sVal = rawVal['shift'] ?? rawVal['shiftCode'] ?? rawVal['shiftName'] ?? rawVal['name'] ?? rawVal['code'];
+      if (sVal != null) return sVal.toString().trim();
+    }
+    String str = rawVal.toString().trim();
+    if (str.startsWith('{') && str.contains('shift')) {
+      final match = RegExp(r'(?:shiftCode|shiftName|shift):\s*([^,}]+)').firstMatch(str);
+      if (match != null) {
+        return match.group(1)?.trim() ?? '';
+      }
+    }
+    return str;
+  }
+
+  String _formatTime(String str) {
+    if (str.isEmpty || str == 'N/A') return '';
+    try {
+      DateTime dt = DateTime.parse(str).toLocal();
+      int hour = dt.hour;
+      int minute = dt.minute;
+      String period = hour >= 12 ? 'PM' : 'AM';
+      hour = hour % 12;
+      if (hour == 0) hour = 12;
+      String minStr = minute < 10 ? '0$minute' : '$minute';
+      String hourStr = hour < 10 ? '0$hour' : '$hour';
+      return '$hourStr:$minStr $period';
+    } catch (_) {
+      return str;
+    }
+  }
+
+  String _storedOrFallback(String? val, String fallback) {
+    final s = val?.trim() ?? '';
+    return (s.isNotEmpty && s.toLowerCase() != 'null') ? s : fallback;
+  }
+
   void getStoredData() {
+    operatorName.value =
+        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorName), 'N/A');
+    operatorPhone.value =
+        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorPhone), 'N/A');
+    operatorEmail.value =
+        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorEmail), 'N/A');
+    operatorCityState.value =
+        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorCityState), 'N/A');
+    fatherName.value =
+        _storedOrFallback(StorageService.to.getString(StorageService.keyFatherName), 'N/A');
+    operatorId.value =
+        _storedOrFallback(StorageService.to.getString(StorageService.keyLoginOperatorId), 'N/A');
+
     String? code = StorageService.to.getString(StorageService.keyCenterCode);
     centerCode.value = (code != null &&
             code.trim().isNotEmpty &&
@@ -80,38 +135,53 @@ class DashboardController extends GetxController {
         : '';
 
     String? name = StorageService.to.getString(StorageService.keyCenterName);
-    centerName.value = (name != null &&
-            name.trim().isNotEmpty &&
-            name.trim().toLowerCase() != 'null')
-        ? name.trim()
-        : '';
-
-    // Check if actual exam name exists
-    String? storedExam =
-        StorageService.to.getString(StorageService.keyExamName);
-    if (storedExam != null && storedExam.trim().isNotEmpty) {
-      examName.value = storedExam.trim();
+    if (name != null &&
+        name.trim().isNotEmpty &&
+        name.trim().toLowerCase() != 'null' &&
+        name.trim().toLowerCase() != operatorName.value.trim().toLowerCase()) {
+      centerName.value = name.trim();
     } else {
-      examName.value = centerName.value; // Fallback to center name
+      centerName.value = '';
     }
 
-    operatorName.value =
-        StorageService.to.getString(StorageService.keyOperatorName) ?? 'N/A';
-    operatorPhone.value =
-        StorageService.to.getString(StorageService.keyOperatorPhone) ?? 'N/A';
-    operatorEmail.value =
-        StorageService.to.getString(StorageService.keyOperatorEmail) ?? 'N/A';
-    operatorCityState.value =
-        StorageService.to.getString(StorageService.keyOperatorCityState) ??
-            'N/A';
-    fatherName.value =
-        StorageService.to.getString(StorageService.keyFatherName) ?? 'N/A';
-    operatorId.value =
-        StorageService.to.getString(StorageService.keyLoginOperatorId) ??
-            StorageService.to.getString(StorageService.keyOperatorEmail) ??
-            'N/A';
-    operatorRole.value = StorageService.to.getOperatorRole() ?? 'operator';
-    operatorAddress.value = StorageService.to.getOperatorAddress() ?? 'N/A';
+    String? storedExam =
+        StorageService.to.getString(StorageService.keyExamName);
+    if (storedExam != null &&
+        storedExam.trim().isNotEmpty &&
+        storedExam.trim().toLowerCase() != 'null') {
+      examName.value = storedExam.trim();
+    } else {
+      examName.value = '';
+    }
+
+    String sName = _cleanShiftName(StorageService.to.getString(StorageService.keyShift) ?? '');
+    String sStartTime = StorageService.to.getString(StorageService.keyShiftStartTime) ?? '';
+    String sEndTime = StorageService.to.getString(StorageService.keyShiftEndTime) ?? '';
+
+    if (sName.isNotEmpty) {
+      StorageService.to.setString(StorageService.keyShift, sName);
+    }
+
+    shift.value = sName;
+    shiftStart.value = sStartTime;
+    shiftEnd.value = sEndTime;
+
+    String formattedShift = '';
+    if (sStartTime.isNotEmpty && sEndTime.isNotEmpty) {
+      String tStr = '${_formatTime(sStartTime)} - ${_formatTime(sEndTime)}';
+      if (sName.isNotEmpty && sName != 'N/A') {
+        formattedShift = '$sName ($tStr)';
+      } else {
+        formattedShift = tStr;
+      }
+    } else if (sName.isNotEmpty && sName != 'N/A') {
+      formattedShift = sName;
+    }
+
+    shiftDisplay.value = formattedShift.isNotEmpty ? formattedShift : 'N/A';
+
+    operatorRole.value = _storedOrFallback(StorageService.to.getOperatorRole(), 'operator');
+    operatorAddress.value = _storedOrFallback(StorageService.to.getOperatorAddress(), 'N/A');
     operatorPhoto.value = StorageService.to.getOperatorPhoto() ?? '';
     operatorAadharFront.value =
         StorageService.to.getOperatorAadharFront() ?? '';
@@ -148,17 +218,29 @@ class DashboardController extends GetxController {
           await StorageService.to.setBool(
               StorageService.keyIsProfileCompleted, res.profileCompleted);
 
-          operatorName.value = profile.name;
-          fatherName.value = profile.fatherName;
-          operatorPhone.value = profile.mobileNumber;
-          operatorEmail.value = profile.email;
-          operatorAddress.value = profile.address;
-          operatorCityState.value = "${profile.city}, ${profile.state}".trim();
-          operatorRole.value = profile.role;
-          operatorId.value = profile.operatorId;
-          operatorPhoto.value = profile.photo;
-          operatorAadharFront.value = profile.aadharFront;
-          operatorAadharBack.value = profile.aadharBack;
+          if (profile.name.isNotEmpty) operatorName.value = profile.name;
+          if (profile.fatherName.isNotEmpty) fatherName.value = profile.fatherName;
+          if (profile.mobileNumber.isNotEmpty) operatorPhone.value = profile.mobileNumber;
+          if (profile.email.isNotEmpty && profile.email.toLowerCase() != 'null') {
+            operatorEmail.value = profile.email;
+          } else {
+            operatorEmail.value = _storedOrFallback(
+              StorageService.to.getString(StorageService.keyOperatorEmail),
+              'N/A',
+            );
+          }
+          if (profile.address.isNotEmpty) operatorAddress.value = profile.address;
+          if (profile.city.isNotEmpty || profile.state.isNotEmpty) {
+            operatorCityState.value = "${profile.city}, ${profile.state}".trim();
+          }
+          operatorRole.value = _storedOrFallback(
+            profile.role,
+            _storedOrFallback(StorageService.to.getOperatorRole(), 'operator'),
+          );
+          if (profile.operatorId.isNotEmpty) operatorId.value = profile.operatorId;
+          if (profile.photo.isNotEmpty) operatorPhoto.value = profile.photo;
+          if (profile.aadharFront.isNotEmpty) operatorAadharFront.value = profile.aadharFront;
+          if (profile.aadharBack.isNotEmpty) operatorAadharBack.value = profile.aadharBack;
         }
       }
     } catch (e) {

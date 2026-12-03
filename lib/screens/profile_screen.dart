@@ -1,3 +1,4 @@
+import 'package:exam_shadule_new/services/storage_service.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -309,8 +310,21 @@ class ProfileScreen extends StatelessWidget {
                                     }),
                                     // Role Chip
                                     Obx(() {
-                                      final role = _dashboardController
-                                          .operatorRole.value;
+                                      final rawRole = _dashboardController
+                                          .operatorRole.value
+                                          .trim();
+                                      final storedRole = StorageService.to
+                                              .getOperatorRole()
+                                              ?.trim() ??
+                                          '';
+                                      final role = (rawRole.isNotEmpty &&
+                                              rawRole.toLowerCase() != 'null')
+                                          ? rawRole
+                                          : (storedRole.isNotEmpty &&
+                                                  storedRole.toLowerCase() !=
+                                                      'null')
+                                              ? storedRole
+                                              : 'operator';
                                       return Container(
                                         padding: const EdgeInsets.symmetric(
                                             horizontal: 8, vertical: 3),
@@ -391,10 +405,22 @@ class ProfileScreen extends StatelessWidget {
                               _dashboardController.operatorPhone.value,
                               Icons.phone)),
                           const SizedBox(height: 14),
-                          Obx(() => _buildInfoRow(
-                              'EMAIL ADDRESS',
-                              _dashboardController.operatorEmail.value,
-                              Icons.email)),
+                          Obx(() {
+                            final email = _dashboardController
+                                .operatorEmail.value
+                                .trim();
+                            final storedEmail = StorageService.to
+                                    .getOperatorEmail()
+                                    ?.trim() ??
+                                '';
+                            final displayEmail = (email.isNotEmpty &&
+                                    email != 'N/A' &&
+                                    email.toLowerCase() != 'null')
+                                ? email
+                                : storedEmail;
+                            return _buildInfoRow(
+                                'EMAIL ADDRESS', displayEmail, Icons.email);
+                          }),
                           const SizedBox(height: 14),
                           Obx(() => _buildInfoRow(
                               'LOCATION (CITY / STATE)',
@@ -488,12 +514,21 @@ class ProfileScreen extends StatelessWidget {
                             ],
                           ),
                           const SizedBox(height: 16),
-                          Obx(() => _buildInfoRow(
+                          Obx(() {
+                            String opName = _dashboardController.operatorName.value.trim().toLowerCase();
+                            String name = _dashboardController.centerName.value.trim();
+                            if (name.isEmpty || name == 'No Name Found' || (opName.isNotEmpty && name.toLowerCase() == opName)) {
+                              name = StorageService.to.getString(StorageService.keyCenterName)?.trim() ?? '';
+                            }
+                            if (opName.isNotEmpty && name.toLowerCase() == opName) {
+                              name = '';
+                            }
+                            return _buildInfoRow(
                               'CENTER NAME',
-                              _dashboardController.centerName.value.isNotEmpty
-                                  ? _dashboardController.centerName.value
-                                  : 'N/A',
-                              Icons.business)),
+                              name.isNotEmpty && name != 'No Name Found' ? name : 'N/A',
+                              Icons.business,
+                            );
+                          }),
                           const SizedBox(height: 14),
                           Obx(() => _buildInfoRow(
                               'CENTER CODE',
@@ -502,10 +537,23 @@ class ProfileScreen extends StatelessWidget {
                                   : 'N/A',
                               Icons.pin_drop)),
                           const SizedBox(height: 14),
-                          _buildInfoRow(
+                          Obx(() {
+                            String sDisplay = _dashboardController.shiftDisplay.value.trim();
+                            if (sDisplay.startsWith('{')) {
+                              final match = RegExp(r'(?:shiftCode|shiftName|shift):\s*([^,}]+)').firstMatch(sDisplay);
+                              String clean = match?.group(1)?.trim() ?? '';
+                              String timePart = '';
+                              if (sDisplay.contains('(') && sDisplay.contains(')')) {
+                                timePart = sDisplay.substring(sDisplay.indexOf('('));
+                              }
+                              sDisplay = clean.isNotEmpty ? '$clean $timePart'.trim() : 'N/A';
+                            }
+                            return _buildInfoRow(
                               'SESSION / SHIFT',
-                              'Active Dynamic Session',
-                              Icons.access_time_filled),
+                              sDisplay.isNotEmpty && sDisplay != 'N/A' ? sDisplay : 'N/A',
+                              Icons.access_time_filled,
+                            );
+                          }),
                           const SizedBox(height: 16),
                           Container(
                             width: double.infinity,

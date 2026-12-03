@@ -82,23 +82,33 @@ class OperatorProfile {
   });
 
   factory OperatorProfile.fromJson(Map<String, dynamic> json) {
+    String cleanStr(dynamic val) {
+      if (val == null) return '';
+      final s = val.toString().trim();
+      return (s.isNotEmpty && s.toLowerCase() != 'null') ? s : '';
+    }
+
+    final parsedRole = cleanStr(
+      json['role'] ?? json['userType'] ?? json['user_type'] ?? json['type'],
+    );
+
     return OperatorProfile(
-      id: json['id']?.toString() ?? json['_id']?.toString() ?? '',
-      registrarId: json['registrarId']?.toString() ?? '',
-      operatorId: json['operatorId']?.toString() ?? '',
-      name: json['name']?.toString() ?? '',
-      fatherName: json['fatherName']?.toString() ?? '',
-      mobileNumber: json['mobileNumber']?.toString() ?? '',
-      email: json['email']?.toString() ?? '',
-      address: json['address']?.toString() ?? '',
-      role: json['role']?.toString() ?? 'operator',
-      state: json['state']?.toString() ?? '',
-      city: json['city']?.toString() ?? '',
-      aadharFront: json['aadharFront']?.toString() ?? '',
-      aadharBack: json['aadharBack']?.toString() ?? '',
-      photo: json['photo']?.toString() ?? '',
-      createdAt: json['createdAt']?.toString() ?? '',
-      updatedAt: json['updatedAt']?.toString() ?? '',
+      id: cleanStr(json['id']).isNotEmpty ? cleanStr(json['id']) : cleanStr(json['_id']),
+      registrarId: cleanStr(json['registrarId']),
+      operatorId: cleanStr(json['operatorId']),
+      name: cleanStr(json['name']),
+      fatherName: cleanStr(json['fatherName']),
+      mobileNumber: cleanStr(json['mobileNumber']),
+      email: cleanStr(json['email']),
+      address: cleanStr(json['address']),
+      role: parsedRole.isNotEmpty ? parsedRole : 'operator',
+      state: cleanStr(json['state']),
+      city: cleanStr(json['city']),
+      aadharFront: cleanStr(json['aadharFront']),
+      aadharBack: cleanStr(json['aadharBack']),
+      photo: cleanStr(json['photo']),
+      createdAt: cleanStr(json['createdAt']),
+      updatedAt: cleanStr(json['updatedAt']),
     );
   }
 

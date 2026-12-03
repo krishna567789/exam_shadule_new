@@ -54,4 +54,23 @@ void main() {
     expect(profile.aadharBack, contains('aadhar-back'));
     expect(profile.photo, contains('profile'));
   });
+
+  test('OperatorProfile falls back to operator role and cleans null strings', () {
+    final emptyRoleProfile = OperatorProfile.fromJson({
+      'operatorId': '100008',
+      'name': 'Rishabh',
+      'role': '',
+      'email': 'null',
+    });
+    expect(emptyRoleProfile.role, 'operator');
+    expect(emptyRoleProfile.email, '');
+
+    final userTypeProfile = OperatorProfile.fromJson({
+      'operatorId': '100008',
+      'userType': 'supervisor',
+      'email': 'rishabh@example.com',
+    });
+    expect(userTypeProfile.role, 'supervisor');
+    expect(userTypeProfile.email, 'rishabh@example.com');
+  });
 }
