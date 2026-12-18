@@ -106,14 +106,14 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _identityCard(c.name, c.rollNo, c.applicationId, c.photo),
+              _identityCard(
+                  c.name, c.rollNo, c.applicationId, c.photo, c.status),
               const SizedBox(height: 14),
               _infoRow('Father', c.fatherName),
               _infoRow('Mother', c.motherName),
               _infoRow('Mobile', c.mobile),
               _infoRow('Email', c.email),
               _infoRow('Center', '${c.centerName} (${c.centerCode})'),
-              _infoRow('Status', c.status.toUpperCase()),
               const SizedBox(height: 18),
               CustomText.heading('ENROLLED BIOMETRIC',
                   fontSize: 13,
@@ -520,8 +520,10 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
     );
   }
 
-  Widget _identityCard(String name, String roll, String appId, String photo) {
+  Widget _identityCard(
+      String name, String roll, String appId, String photo, String status) {
     final hasPhoto = photo.trim().isNotEmpty;
+    final statusColor = _statusColor(status);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -584,8 +586,32 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
                 CustomText.heading(name.isEmpty ? '—' : name,
                     fontSize: 18, color: AppTheme.textLight),
                 const SizedBox(height: 4),
-                CustomText.mono('ROLL $roll',
-                    fontSize: 14, color: AppTheme.primaryNeon),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    CustomText.mono('ROLL $roll',
+                        fontSize: 14, color: AppTheme.primaryNeon),
+                    if (status.trim().isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                              color: statusColor.withValues(alpha: 0.6)),
+                        ),
+                        child: CustomText.regular(
+                          status.toUpperCase(),
+                          fontSize: 10,
+                          color: statusColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                  ],
+                ),
                 if (appId.isNotEmpty)
                   CustomText.regular('App $appId',
                       fontSize: 12, color: AppTheme.textMuted),
