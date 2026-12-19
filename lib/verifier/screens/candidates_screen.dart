@@ -41,18 +41,26 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
                 Expanded(
                   child: TextField(
                     controller: _c.searchCtl,
-                    keyboardType: TextInputType.number,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.search,
                     style: const TextStyle(color: AppTheme.textLight),
-                    onSubmitted: (v) => _c.searchByRoll(v),
+                    onChanged: _c.onSearchChanged,
+                    onSubmitted: _c.onSearchChanged,
                     decoration: InputDecoration(
                       isDense: true,
-                      hintText: 'Search by roll number',
+                      hintText: 'Search by roll number or name',
                       hintStyle: const TextStyle(color: AppTheme.textMuted),
                       prefixIcon: const Icon(Icons.search, color: AppTheme.textMuted),
-                      suffixIcon: IconButton(
-                        icon: const Icon(Icons.arrow_forward, color: AppTheme.primaryNeon),
-                        onPressed: () => _c.searchByRoll(_c.searchCtl.text),
-                      ),
+                      suffixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
+                      suffixIcon: Obx(() => _c.searchQuery.value.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close, color: AppTheme.primaryNeon),
+                              onPressed: () {
+                                _c.searchCtl.clear();
+                                _c.onSearchChanged('');
+                              },
+                            )
+                          : const SizedBox.shrink()),
                       filled: true,
                       fillColor: AppTheme.surfaceDark,
                       enabledBorder: OutlineInputBorder(
@@ -82,9 +90,7 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
               }
               return RefreshIndicator(
                 color: AppTheme.primaryNeon,
-                onRefresh: () => _c.searchCtl.text.trim().isEmpty
-                    ? _c.loadCandidates()
-                    : _c.searchByRoll(_c.searchCtl.text),
+                onRefresh: () => _c.loadCandidates(),
                 child: ListView.separated(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                   physics: const AlwaysScrollableScrollPhysics(),
@@ -166,7 +172,7 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
                         fontWeight: FontWeight.w600,
                         overflow: TextOverflow.ellipsis),
                     const SizedBox(height: 2),
-                    CustomText.mono('ROLL ${c.rollNo}',
+                    CustomText.mono('ROLE NO: ${c.rollNo}',
                         fontSize: 12, color: AppTheme.primaryNeon),
                     if (c.applicationId.isNotEmpty)
                       CustomText.regular('App ID ${c.applicationId}',

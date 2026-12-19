@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'package:device_apps/device_apps.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:flutter/services.dart';
@@ -44,8 +43,16 @@ class DeviceInfoController extends GetxController {
   var isScanningFinger = false.obs;
 
   void checkRdServiceInstalled() async {
-    bool isInstalled = await DeviceApps.isAppInstalled('com.secugen.rdservice');
-    isRdServiceInstalled.value = isInstalled;
+    try {
+      bool isInstalled = await platform.invokeMethod<bool>(
+            'isAppInstalled',
+            {'packageName': 'com.secugen.rdservice'},
+          ) ??
+          false;
+      isRdServiceInstalled.value = isInstalled;
+    } catch (_) {
+      isRdServiceInstalled.value = false;
+    }
   }
 
   Future<void> cancelScan() async {

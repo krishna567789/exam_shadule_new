@@ -11,11 +11,22 @@ class VerifierCandidatesController extends BaseController {
   final candidates = <Candidate>[].obs;
   final filter = CandidateFilter.all.obs;
   final searchCtl = TextEditingController();
+  final searchQuery = ''.obs;
 
   List<Candidate> get filtered {
     final f = filter.value.name;
-    if (f == 'all') return candidates;
-    return candidates.where((c) => c.status.toLowerCase() == f).toList();
+    final q = searchQuery.value.trim().toLowerCase();
+    return candidates.where((c) {
+      final matchesStatus = f == 'all' || c.status.toLowerCase() == f;
+      if (!matchesStatus) return false;
+      if (q.isEmpty) return true;
+      return c.rollNo.toLowerCase().contains(q) ||
+          c.name.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  void onSearchChanged(String value) {
+    searchQuery.value = value;
   }
 
   int get pendingCount => candidates.where((c) => c.isPending).length;
@@ -70,7 +81,10 @@ class VerifierCandidatesController extends BaseController {
 
   void clearSearch() {
     searchCtl.clear();
-    loadCandidates();
+    searchQuery.value = '';
+    if (candidates.isEmpty) {
+      loadCandidates();
+    }
   }
 
   List<Candidate> _extractList(dynamic body) {

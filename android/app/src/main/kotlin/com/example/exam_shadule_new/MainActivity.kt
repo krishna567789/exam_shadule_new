@@ -84,6 +84,22 @@ class MainActivity : FlutterFragmentActivity() {
                         matchWithSecuGenSDK(call, result)
                     }
 
+                    // ── Check if an Android package (e.g. RD Service) is installed ──
+                    "isAppInstalled" -> {
+                        val packageName = call.argument<String>("packageName")
+                        val installed = if (packageName.isNullOrEmpty()) {
+                            false
+                        } else {
+                            try {
+                                packageManager.getPackageInfo(packageName, 0)
+                                true
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                        result.success(installed)
+                    }
+
                     else -> result.notImplemented()
                 }
             }

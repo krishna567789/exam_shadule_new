@@ -14,7 +14,6 @@ dependencies:
   google_fonts: ^6.2.1
 
   # Dependencies copied from old app
-  device_apps: ^2.2.0
   flutter_image_compress: ^2.4.0
   image_picker: ^1.1.2
   local_auth: ^2.3.0

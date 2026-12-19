@@ -90,7 +90,7 @@ class PendingSyncScreen extends StatelessWidget {
                                   fontSize: 15,
                                   color: AppTheme.textLight,
                                   fontWeight: FontWeight.w600),
-                              CustomText.mono('ROLL ${r.rollNo}',
+                              CustomText.mono('ROLE NO: ${r.rollNo}',
                                   fontSize: 12, color: AppTheme.primaryNeon),
                               CustomText.regular(
                                   '${r.verificationStatus} · ${r.createdAt.substring(0, 19)}',
