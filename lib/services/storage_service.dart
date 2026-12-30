@@ -3,6 +3,21 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:get/get.dart';
 import '../models/operator_profile_model.dart';
 
+/// An attendance made on this phone before capture IDs existed and not yet
+/// uploaded. A downloaded roster also marks candidates present, but those came
+/// from the server and have no captured image here: there is nothing to send.
+bool isUnsentLegacyRecord(Map row) =>
+    row['attendanceStatus'] == true &&
+    row['syncStatus'] != true &&
+    row['captureId'] == null &&
+    hasLocalCapture(row);
+
+bool hasLocalCapture(Map row) => const [
+      'livePhotoBase64',
+      'leftThumbBase64',
+      'rightThumbBase64'
+    ].any((key) => (row[key]?.toString().trim() ?? '').isNotEmpty);
+
 class StorageService extends GetxService {
   static StorageService get to {
     try {
@@ -98,8 +113,13 @@ class StorageService extends GetxService {
   String? getOperatorAadharBack() => getString(keyOperatorAadharBack);
 
   Future<void> clearAll() async {
-    await _prefs.clear();
-    var box = Hive.box('candidates_box');
+    final box = Hive.box('candidates_box');
+    if (box.values.whereType<Map>().any(isUnsentLegacyRecord)) {
+      throw StateError('Sync existing attendance before logging out.');
+    }
+    for (final key in _prefs.getKeys().where((k)=>!k.startsWith('vse_')).toList()) {
+      await _prefs.remove(key);
+    }
     await box.clear();
   }
 }

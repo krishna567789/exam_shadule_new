@@ -29,6 +29,11 @@ subprojects {
             }
             compileSdkVersion(36)
         }
+        // AGP's lint CommentDetector calls List.removeLast(), which needs Java 21+,
+        // and crashes release builds on JDK 17 (seen in image_picker_android).
+        // Safe to remove once Gradle runs on JDK 21 or newer.
+        extensions.findByType<com.android.build.api.dsl.LibraryExtension>()
+            ?.lint?.disable?.addAll(listOf("StopShip", "EasterEgg"))
     }
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         val javaTaskName = name.replace("Kotlin", "JavaWithJavac")

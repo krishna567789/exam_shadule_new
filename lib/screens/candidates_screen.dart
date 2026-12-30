@@ -9,6 +9,12 @@ import '../controller/download_controller.dart';
 import '../controller/login_controller.dart';
 import '../models/candidate.dart';
 import 'enrollment_screen.dart';
+import 'admit_card_scanner.dart';
+import '../controller/dashboard_controller.dart';
+import '../services/capture_store.dart';
+import '../services/phone_copy.dart';
+import '../widgets/save_to_phone_button.dart';
+import '../services/admit_card.dart';
 
 class CandidatesScreen extends StatefulWidget {
   const CandidatesScreen({super.key});
@@ -61,9 +67,30 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
     }
   }
 
-  void _navigateToEnrollment(Map<String, dynamic> studentData) {
+  Future<void> _scanCard() async {
+    final scope = CaptureScope.operator();
+    final student = await scanAdmitCard<Map<String,dynamic>>(context, (card) {
+      final rows = Hive.box('candidates_box').values.whereType<Map>().where(scope.accepts);
+      final match = card.find(rows, (row) => {
+        'examId':scope.exam, 'centerId':scope.center, 'shiftId':scope.shift,...row,
+      });
+      return match == null ? null : Map<String,dynamic>.from(match);
+    });
+    if (mounted && student != null && scope.key == CaptureScope.operator().key) {
+      _navigateToEnrollment(student);
+    }
+  }
+
+  Future<void> _navigateToEnrollment(Map<String, dynamic> studentData) async {
     if (studentData['attendanceStatus'] == true) {
-      _showRegisteredDetails(studentData);
+      final scope = CaptureScope.operator();
+      try {
+        final record = studentData['captureBackup'] == null ? studentData :
+            await (await CaptureStore.instance).operatorRecord(scope,studentData);
+        if (mounted && CaptureScope.operator().key == scope.key) _showRegisteredDetails(record);
+      } catch (_) {
+        if (mounted) Get.snackbar('Cannot open record','Check storage and the active session.');
+      }
       return;
     }
 
@@ -93,13 +120,25 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
     );
   }
 
+  Future<String> _saveToPhone(Map<String, dynamic> student) async {
+    if (!['livePhotoBase64', 'leftThumbBase64', 'rightThumbBase64']
+        .any((key) => (student[key]?.toString() ?? '').isNotEmpty)) {
+      throw const PhoneCopyException('This record was not captured on this phone.');
+    }
+    if (!Get.isRegistered<DashboardController>()) {
+      throw const PhoneCopyException('Open the dashboard once, then try again.');
+    }
+    return PhoneCopy.operator(CaptureScope.operator(), student,
+        Get.find<DashboardController>().uploadBody(student)).save();
+  }
+
   void _showRegisteredDetails(Map<String, dynamic> student) {
     showDialog(
       context: context,
       builder: (context) => Dialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         backgroundColor: Theme.of(context).cardTheme.color,
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(20.0),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -142,7 +181,9 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                   _buildThumbPreview("Right Thumb", student['rightThumbBase64'], student['rightThumb'], student['localRightThumbPath']),
                 ],
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
+              SaveToPhoneButton(onSave: () => _saveToPhone(student)),
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Expanded(
@@ -461,9 +502,18 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
               ),
             ),
 
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
+              child: SizedBox(width: double.infinity, child: FilledButton.icon(
+                icon: const Icon(Icons.barcode_reader),
+                label: const Text('Scan barcode'),
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFF1976D2),foregroundColor: Colors.white),
+                onPressed: _scanCard,
+              )),
+            ),
             // Search Bar
             Padding(
-              padding: const EdgeInsets.all(20.0),
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
               child: Container(
                 decoration: BoxDecoration(
                   color: Theme.of(context).cardTheme.color,
@@ -499,7 +549,7 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                           color: Theme.of(context).textTheme.bodyLarge?.color,
                         ),
                         decoration: InputDecoration(
-                          hintText: 'Search by name or roll no...',
+                          hintText: 'Name, roll or registration no.',
                           hintStyle: TextStyle(
                             color: textMuted.withOpacity(0.5),
                             fontSize: 14,
@@ -603,7 +653,9 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                   final filteredStudents = allStudents.where((student) {
                     final name = (student['name'] ?? "").toString().toLowerCase();
                     final rollNo = (student['rollNo'] ?? student['rollno'] ?? "").toString().toLowerCase();
-                    final matchesSearch = name.contains(_searchQuery) || rollNo.contains(_searchQuery);
+                    final matchesSearch = _searchQuery.isEmpty || name.contains(_searchQuery) || rollNo.contains(_searchQuery) ||
+                        (student['applicationId'] ?? '').toString().toLowerCase().contains(_searchQuery) ||
+                        AdmitCard.registrationNumber(student).toLowerCase().contains(_searchQuery);
                     
                     bool matchesStatus = true;
                     if (_statusFilter == "Present") {

@@ -1,5 +1,4 @@
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:hive_flutter/hive_flutter.dart';
 import 'package:get/get.dart';
 
 /// Persists the verifier session (token + assigned exam/center) and profile
@@ -79,6 +78,6 @@ class VerifierStorageService extends GetxService {
         await _prefs.remove(key);
       }
     }
-    await Hive.box('vse_pending_sync_box').clear();
+
   }
 }

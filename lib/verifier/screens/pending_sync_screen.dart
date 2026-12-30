@@ -38,7 +38,7 @@ class PendingSyncScreen extends StatelessWidget {
             fontSize: 16, letterSpacing: 1.5, color: AppTheme.textLight),
       ),
       body: Obx(() {
-        final items = _s.pending;
+        final items = _s.pending.toList();
         if (items.isEmpty) {
           return Center(
             child: Column(
@@ -46,7 +46,7 @@ class PendingSyncScreen extends StatelessWidget {
               children: [
                 const Icon(Icons.cloud_done, size: 60, color: AppTheme.successGreen),
                 const SizedBox(height: 12),
-                CustomText.regular('All records synced',
+                CustomText.regular(_s.queueError.value ? 'Cannot read queue. Check device storage.' : _s.isSyncing.value ? 'Checking device…' : 'All records synced',
                     fontSize: 15, color: AppTheme.textLight),
               ],
             ),
@@ -90,18 +90,13 @@ class PendingSyncScreen extends StatelessWidget {
                                   fontSize: 15,
                                   color: AppTheme.textLight,
                                   fontWeight: FontWeight.w600),
-                              CustomText.mono('ROLE NO: ${r.rollNo}',
+                              CustomText.mono('ROLL NO: ${r.rollNo}',
                                   fontSize: 12, color: AppTheme.primaryNeon),
                               CustomText.regular(
-                                  '${r.verificationStatus} · ${r.createdAt.substring(0, 19)}',
+                                  '${r.verificationStatus} · ${r.createdAt.split(".").first}',
                                   fontSize: 11, color: AppTheme.textMuted),
                             ],
                           ),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline,
-                              color: AppTheme.errorRed),
-                          onPressed: () => _s.remove(r.clientSyncId),
                         ),
                       ],
                     ),

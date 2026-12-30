@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../../services/admit_card.dart';
 
 /// Enrolled biometric reference for a candidate (URLs or base64 returned by backend).
 class CandidateBiometric {
@@ -171,6 +172,8 @@ class Candidate {
   final String rollNo;
   final String studentId;
   final String applicationId;
+  final String registrationNo;
+  final String barcode;
   final String name;
   final String fatherName;
   final String motherName;
@@ -195,6 +198,8 @@ class Candidate {
     this.rollNo = '',
     this.studentId = '',
     this.applicationId = '',
+    this.registrationNo = '',
+    this.barcode = '',
     this.name = '',
     this.fatherName = '',
     this.motherName = '',
@@ -277,13 +282,15 @@ class Candidate {
     final bio = CandidateBiometric.fromJson(bioMap);
 
     return Candidate(
-      id: (json['id'] ?? json['_id'])?.toString() ?? '',
+      id: (json['id'] ?? json['_id'] ?? json['candidateId'])?.toString() ?? '',
       examId: json['examId']?.toString() ?? '',
       examName: json['examName']?.toString() ?? '',
       examCode: json['examCode']?.toString() ?? '',
-      rollNo: json['rollNo']?.toString() ?? '',
+      rollNo: (json['rollNo'] ?? json['rollno'])?.toString() ?? '',
       studentId: json['studentId']?.toString() ?? '',
-      applicationId: json['applicationId']?.toString() ?? '',
+      applicationId: (json['applicationId'] ?? json['userId'])?.toString() ?? '',
+      registrationNo: AdmitCard.registrationNumber(json),
+      barcode: (json['barcode'] ?? json['barCode'] ?? json['barcodeValue'])?.toString() ?? '',
       name: json['name']?.toString() ?? '',
       fatherName: json['fatherName']?.toString() ?? '',
       motherName: json['motherName']?.toString() ?? '',

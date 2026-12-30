@@ -38,6 +38,10 @@ dependencies:
   cunning_document_scanner: ^3.0.1
   pdf: ^3.12.0
   flutter_pdfview: ^1.4.5
+  mobile_scanner: ^7.5.1
+  cryptography: ^2.9.0
+  flutter_secure_storage: ^11.2.0
+  crypto: ^3.0.8
 
 dev_dependencies:
   flutter_test:

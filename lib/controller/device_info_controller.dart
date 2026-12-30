@@ -122,15 +122,11 @@ class DeviceInfoController extends GetxController {
               pngBytes = Uint8List.fromList(img.encodePng(decodedImage));
               bmpBytes = Uint8List.fromList(img.encodeBmp(decodedImage));
               fingerprintImage = pngBytes;
-              printClearBiometricDetails(result, rawBytes: rawImageBytes, pngBytes: pngBytes);
             } catch (e) {
               print("Image encoding error: $e");
               pngBytes = rawImageBytes;
               bmpBytes = rawImageBytes;
-              printClearBiometricDetails(result, rawBytes: rawImageBytes);
             }
-          } else {
-            printClearBiometricDetails(result);
           }
 
           String tmplBase64 = fingerprintTemplate != null ? base64Encode(fingerprintTemplate!) : "";
@@ -225,34 +221,22 @@ class DeviceInfoController extends GetxController {
     }
   }
 
-  void printClearBiometricDetails(Map<dynamic, dynamic> result, {Uint8List? rawBytes, Uint8List? pngBytes}) {
-    print("\n╔══════════════════════════════════════════════════════════════════════════╗");
-    print("║               🟢 SECUGEN BIOMETRIC CAPTURED CLEAR DATA                   ║");
-    print("╠══════════════════════════════════════════════════════════════════════════╣");
-    print("║ [1. SCAN STATUS & QUALITY]                                               ║");
-    print("║   • Status             : SUCCESS                                         ║");
-    print("║   • Quality Score      : ${result['quality'] ?? '--'}% (Minimum required: 35%)            ║");
-    print("║   • Scan Timestamp     : ${DateTime.now().toLocal()}                ║");
-    print("╠══════════════════════════════════════════════════════════════════════════╣");
-    print("║ [2. IMAGE METRICS & BUFFERS]                                             ║");
-    print("║   • Dimensions (W x H) : ${result['width'] ?? 260} px × ${result['height'] ?? 300} px                          ║");
-    print("║   • Resolution (DPI)   : ${result['imageDPI'] ?? 500} DPI                                         ║");
-    print("║   • Raw Sensor Bytes   : ${rawBytes?.length ?? 0} bytes                                    ║");
-    print("║   • Encoded PNG Bytes  : ${pngBytes?.length ?? 0} bytes                                    ║");
-    print("╠══════════════════════════════════════════════════════════════════════════╣");
-    print("║ [3. ENCRYPTED ISO TEMPLATE DATA]                                         ║");
-    print("║   • Template Length    : ${fingerprintTemplate?.length ?? 0} bytes                                     ║");
-    String tmplB64 = fingerprintTemplate != null ? base64Encode(fingerprintTemplate!) : 'N/A';
-    String shortTmpl = tmplB64.length > 50 ? "${tmplB64.substring(0, 47)}..." : tmplB64;
-    print("║   • Template Base64    : $shortTmpl                 ║");
-    print("╠══════════════════════════════════════════════════════════════════════════╣");
-    print("║ [4. HARDWARE & SENSOR METADATA]                                          ║");
-    print("║   • Device Model       : ${result['deviceName'] ?? 'SecuGen HU20'}                                  ║");
-    print("║   • Serial Number (SN) : ${result['serialNumber'] ?? 'SG-HU20'}                                         ║");
-    print("║   • Firmware Version   : ${result['fwVersion'] ?? 'V1.0'}                                            ║");
-    print("║   • Vendor ID / PID    : VID:${result['vendorId'] ?? '4450'} PID:${result['productId'] ?? '--'}                         ║");
-    print("║   • Sensor Settings    : Brightness: ${result['brightness'] ?? 100} | Contrast: ${result['contrast'] ?? 100} | Gain: ${result['gain'] ?? 2} ║");
-    print("╚══════════════════════════════════════════════════════════════════════════╝\n");
+  /// Take an immutable snapshot before another scan can change SDK state.
+  Map<String, dynamic> capturedPart(String side) {
+    final image = side == 'left' ? leftFingerprintImage : rightFingerprintImage;
+    final template = fingerprintTemplate;
+    if (image == null || image.isEmpty || template == null || template.isEmpty) {
+      throw StateError('Incomplete fingerprint');
+    }
+    return {
+      'image': base64Encode(image),
+      'template': base64Encode(template),
+      if (fingerprintIsoTemplate?.isNotEmpty == true)
+        'iso': base64Encode(fingerprintIsoTemplate!),
+      'quality': qualityScore,
+      'serialNumber': serialNumber,
+      'data': Map<String, dynamic>.from(side == 'left' ? leftBiometricData : rightBiometricData),
+    };
   }
 
   Future<Map<String, dynamic>> matchFingerprint(
@@ -310,6 +294,7 @@ class DeviceInfoController extends GetxController {
   void clearBiometricData() {
     fingerprintImage = null;
     fingerprintTemplate = null;
+    fingerprintIsoTemplate = null;
     fingerprintImagePath.value = null;
     qualityScore = null;
     leftFingerprintImage = null;

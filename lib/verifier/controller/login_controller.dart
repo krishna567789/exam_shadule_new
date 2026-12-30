@@ -9,6 +9,8 @@ import '../services/api_service.dart';
 import '../services/storage_service.dart';
 import '../../controller/base_controller.dart';
 import 'session_controller.dart';
+import 'candidates_controller.dart';
+import '../services/sync_service.dart';
 
 class VerifierLoginController extends BaseController {
   Future<bool> _checkConnectivity() async {
@@ -44,7 +46,6 @@ class VerifierLoginController extends BaseController {
       final body = {"verifierId": verifierId.trim(), "password": password};
       final res = await VerifierApiService.to.post(VerifierApiService.urlLogin, body);
       print("--- VERIFIER LOGIN ${res.statusCode} ---");
-      print(res.body);
       hideLoading();
 
       final data = _tryDecode(res.body);
@@ -126,6 +127,9 @@ class VerifierLoginController extends BaseController {
   Future<void> logout() async {
     try {
       await VerifierStorageService.to.clearAll();
+      Get.find<VerifierCandidatesController>().resetSession();
+      VerifierSyncService.to.resetSession();
+      VerifierSessionController.to.resetSession();
       Get.offAll(() => const VerifierLoginScreen());
       Get.snackbar("Logged Out", "Session terminated.");
     } catch (e) {

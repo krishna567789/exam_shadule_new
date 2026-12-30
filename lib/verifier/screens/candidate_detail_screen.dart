@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/custom_button.dart';
 import '../../widgets/custom_text.dart';
+import '../../widgets/save_to_phone_button.dart';
 
 class VerifierCandidateDetailScreen extends StatefulWidget {
   final String candidateId;
@@ -46,7 +47,9 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return Obx(()=>PopScope(
+      canPop: !_c.anyScanInProgress && !_c.isLoading,
+      child: Scaffold(
       backgroundColor: AppTheme.backgroundDark,
       appBar: AppBar(
         backgroundColor: AppTheme.backgroundDark,
@@ -160,6 +163,9 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
                 ],
               ),
               const SizedBox(height: 22),
+              Obx(()=>Text(_c.storageMessage.value,style:TextStyle(
+                  fontSize:13,color:_c.ready.value ? AppTheme.textLight : Colors.amber))),
+              const SizedBox(height: 10),
               CustomText.heading('CAPTURE ON DEVICE',
                   fontSize: 13,
                   color: AppTheme.primaryNeon,
@@ -168,7 +174,7 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
               Obx(() {
                 final hasLeft = _c.enrolledLeftTemplate.value != null;
                 final hasRight = _c.enrolledRightTemplate.value != null;
-                final anyBusy = _c.anyScanInProgress;
+                final anyBusy = _c.busy;
                 return Row(
                   children: [
                     Expanded(
@@ -222,7 +228,7 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 3),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(20),
-                            onTap: () => _c.verificationStatus.value = s,
+                            onTap: _c.busy ? null : () => _c.verificationStatus.value = s,
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 200),
                               padding: const EdgeInsets.symmetric(vertical: 9),
@@ -327,13 +333,14 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
                     ),
                     value: isManual,
                     activeColor: Colors.orange,
-                    onChanged: (v) => _c.toggleManualVerification(v),
+                    onChanged: _c.busy ? null : (v) => _c.toggleManualVerification(v),
                   ),
                 );
               }),
               const SizedBox(height: 6),
               TextField(
                 controller: _c.remarksCtl,
+                onChanged: _c.onRemarksChanged,
                 style: const TextStyle(color: AppTheme.textLight),
                 decoration: InputDecoration(
                   labelText: 'Remarks (optional)',
@@ -352,24 +359,66 @@ class _CandidateDetailScreenState extends State<VerifierCandidateDetailScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
-              Obx(
-                () => SafeArea(
-                  child: CustomButton(
-                    text: 'SUBMIT VERIFICATION',
-                    isLoading: _c.isLoading,
-                    backgroundColor: AppTheme.successGreen,
-                    textColor: Colors.white,
-                    onPressed: _c.submitVerification,
+              const SizedBox(height: 16),
+              Obx(() => SaveToPhoneButton(
+                    textColor: AppTheme.textLight,
+                    path: _c.phonePath.value,
+                    error: _c.phoneError.value,
+                    onSave: _c.folderOpen.value &&
+                            !_c.anyScanInProgress &&
+                            !_c.isLoading
+                        ? _c.saveToPhone
+                        : null,
+                  )),
+              const SizedBox(height: 16),
+              Obx(() {
+                final canSubmit = _c.canSubmitVerification;
+                return SafeArea(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (!canSubmit && !_c.busy)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              const Icon(
+                                Icons.info_outline,
+                                size: 14,
+                                color: Colors.amber,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'Capture ${_c.missingFingersLabel} to enable submit',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.amber,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      CustomButton(
+                        text: 'SUBMIT VERIFICATION',
+                        isLoading: _c.isLoading,
+                        backgroundColor: AppTheme.successGreen,
+                        textColor: Colors.white,
+                        onPressed: canSubmit ? _c.submitVerification : null,
+                      ),
+                    ],
                   ),
-                ),
-              ),
+                );
+              }),
               const SizedBox(height: 30),
             ],
           ),
         );
       }),
-    );
+    )));
   }
 
   void _showImagePreview({

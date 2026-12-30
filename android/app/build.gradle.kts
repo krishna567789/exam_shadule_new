@@ -22,6 +22,10 @@ android {
         versionName = flutter.versionName
     }
 
+    // SecuGen ships NEX data and configuration files with a .so suffix.
+    // Preserve these verbatim instead of passing them to llvm-strip.
+    packaging.jniLibs.keepDebugSymbols += setOf("**/libhu*_231*.so", "**/gdb.setup")
+
     buildTypes {
         release {
             isMinifyEnabled = true

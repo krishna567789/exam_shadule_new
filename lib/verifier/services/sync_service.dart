@@ -1,171 +1,208 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
+
+import '../../services/capture_store.dart';
+import '../../services/phone_copy.dart';
+import '../../services/sync_ack.dart';
 import '../models/pending_verification.dart';
 import 'api_service.dart';
+import 'storage_service.dart';
 
-/// Offline-first verification queue.
-///
-/// - Failed / offline submits are stored in the `vse_pending_sync_box` Hive box
-///   keyed by a unique clientSyncId.
-/// - When connectivity returns, queued records are pushed to
-///   `/api/verifiers/mobile/sync` in batches (max 500 per request).
+/// Encrypted submission files are the queue. Keep only metadata in memory
+/// and read one payload at a time, including records from pre-upgrade Hive.
 class VerifierSyncService extends GetxService {
   static VerifierSyncService get to => Get.find<VerifierSyncService>();
-
-  static const int maxBatch = 500;
-  static const int maxRetries = 3;
-
-  late Box _box;
-
-  final RxList<PendingVerification> pending = <PendingVerification>[].obs;
-  final RxBool isSyncing = false.obs;
+  late Box _legacy;
+  final pending = <PendingVerification>[].obs;
+  final isSyncing = false.obs;
+  final queueError = false.obs;
+  int get pendingCount => pending.length;
+  StreamSubscription<List<ConnectivityResult>>? _connection;
+  Timer? _timer;
+  bool _again = false;
 
   Future<VerifierSyncService> init(Box box) async {
-    _box = box;
-    _reload();
+    _legacy = box;
+    final scope = CaptureScope.verifier();
+    if (scope.valid && VerifierStorageService.to.isLoggedIn()) {
+      // Bind old unscoped records once to the installed verifier session.
+      for (final key in box.keys.toList()) {
+        final raw = box.get(key);
+        if (raw is String)
+          await box.put(key, {'scope': scope.key, 'record': raw});
+      }
+    }
     return this;
   }
 
-  void _reload() {
-    final items = _box.values.map((e) {
-      try {
-        return PendingVerification.fromJson(json.decode(e.toString()));
-      } catch (_) {
-        return null;
-      }
-    }).whereType<PendingVerification>().toList();
-    items.sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    pending.assignAll(items);
+  @override
+  void onReady() {
+    super.onReady();
+    _connection = Connectivity().onConnectivityChanged.listen((results) {
+      if (results.any((e) => e != ConnectivityResult.none)) syncAll();
+    });
+    _timer = Timer.periodic(const Duration(minutes: 2), (_) => syncAll());
   }
 
-  int get pendingCount => pending.length;
+  bool get _loggedIn =>
+      VerifierStorageService.to.isLoggedIn() &&
+      (VerifierStorageService.to.getToken()?.isNotEmpty ?? false);
+
+  Future<void> refreshSession() async {
+    await syncAll();
+  }
 
   Future<bool> isOnline() async {
     try {
-      final res = await Connectivity().checkConnectivity();
-      return res.contains(ConnectivityResult.mobile) ||
-          res.contains(ConnectivityResult.wifi) ||
-          res.contains(ConnectivityResult.ethernet) ||
-          res.contains(ConnectivityResult.vpn);
+      return (await Connectivity().checkConnectivity())
+          .any((r) => r != ConnectivityResult.none);
     } catch (_) {
-      return true; // optimistic
+      return true;
     }
   }
 
-  Future<void> enqueue(PendingVerification record) async {
-    await _box.put(record.clientSyncId, json.encode(record.toJson()));
-    _reload();
-    print("VerifierSyncService: queued ${record.clientSyncId} for ${record.rollNo}");
+  void resetSession() {
+    pending.clear();
+    queueError.value = false;
   }
 
-  Future<void> remove(String clientSyncId) async {
-    await _box.delete(clientSyncId);
-    _reload();
+  /// Called only after the local commit. The first attempt uses /verify.
+  /// Retries use /sync with the original clientSyncId.
+  Future<bool> sendQueued(PendingVerification record) async {
+    final result = await syncAll(directId: record.clientSyncId);
+    return result.success > 0 &&
+        !pending.any((r) => r.clientSyncId == record.clientSyncId) &&
+        !queueError.value;
   }
 
-  Future<void> clearAll() async {
-    await _box.clear();
-    _reload();
-  }
-
-  /// Push all queued records. Returns a summary map.
-  Future<SyncResult> syncAll({int maxRetries = VerifierSyncService.maxRetries}) async {
-    if (pending.isEmpty) {
-      return SyncResult(success: 0, failed: 0, remaining: 0);
+  Future<SyncResult> syncAll({String? directId}) async {
+    if (isSyncing.value || !_loggedIn) {
+      if (isSyncing.value) _again = true;
+      return SyncResult(success: 0, failed: 0, remaining: pending.length);
     }
-    if (!await isOnline()) {
-      return SyncResult(success: 0, failed: 0, remaining: pending.length, offline: true);
-    }
-
+    final scope = CaptureScope.verifier();
+    if (!scope.valid)
+      return SyncResult(success: 0, failed: 0, remaining: pending.length);
+    bool active() => _loggedIn && CaptureScope.verifier().key == scope.key;
     isSyncing.value = true;
-    int success = 0;
-    int failed = 0;
-
-    final batches = <List<PendingVerification>>[];
-    for (var i = 0; i < pending.length; i += maxBatch) {
-      final end = (i + maxBatch).clamp(0, pending.length);
-      batches.add(pending.sublist(i, end));
-    }
-
-    for (final batch in batches) {
-      final items = batch.map((e) => e.payload).toList();
-      bool done = false;
-      for (var attempt = 0; attempt < maxRetries && !done; attempt++) {
-        try {
-          final res = await VerifierApiService.to
-              .post(VerifierApiService.urlSync, {'items': items});
-          if (res.statusCode == 200) {
-            final body = _tryDecode(res.body);
-            final syncedIds = _collectSyncedIds(body, batch);
-            for (final id in syncedIds) {
-              await remove(id);
-              success++;
-            }
-            final remainingInBatch =
-                batch.where((e) => !syncedIds.contains(e.clientSyncId)).toList();
-            failed += remainingInBatch.length;
-            done = true;
-          } else {
-            print("Sync batch HTTP ${res.statusCode}: ${res.body}");
-            if (attempt == maxRetries - 1) failed += batch.length;
-          }
-        } catch (e) {
-          print("Sync batch error: $e");
-          if (attempt == maxRetries - 1) failed += batch.length;
-        }
-      }
-    }
-
-    isSyncing.value = false;
-    _reload();
-    return SyncResult(
-      success: success,
-      failed: failed,
-      remaining: pending.length,
-    );
-  }
-
-  dynamic _tryDecode(String body) {
+    int success = 0, failed = 0;
+    bool offline = false;
     try {
-      return json.decode(body);
-    } catch (_) {
-      return null;
-    }
-  }
+      final store = await CaptureStore.instance;
+      final jobs = <String, CaptureFolder?>{};
+      final headers = <PendingVerification>[];
+      bool unreadable = false;
+      void add(Json row, CaptureFolder? folder) {
+        final item = PendingVerification.fromJson(
+            {...row, 'payload': <String, dynamic>{}});
+        if (item.candidateId.isEmpty || item.clientSyncId.isEmpty)
+          throw const FormatException();
+        jobs[item.clientSyncId] = folder;
+        headers.add(item);
+      }
 
+      for (final entry in _legacy.values.whereType<Map>()) {
+        if (entry['scope'] != scope.key) continue;
+        try {
+          add(jsonDecode(entry['record']), null);
+        } catch (_) {
+          unreadable = true;
+        }
+      }
+      await for (final f in store.queued(scope)) {
+        try {
+          final header = (await f.read('candidate'))?['header'];
+          final row = header is Json ? header : await f.read('submission');
+          if (row != null) add(row, f);
+        } catch (_) {
+          unreadable = true;
+        }
+      }
+      if (!active()) return SyncResult(success: 0, failed: 0, remaining: 0);
+      queueError.value = unreadable;
+      headers.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      pending.assignAll(headers);
+      offline = jobs.isNotEmpty && !await isOnline();
+      if (!offline) {
+        for (final item in headers) {
+          if (!active()) break;
+          final id = item.clientSyncId;
+          final folder = jobs[id];
+          try {
+            final Json row = folder == null
+                ? jsonDecode(_legacy.get(id)['record'])
+                : (await folder.read('submission'))!;
+            final payload = Json.from(row['payload']);
+            if (payload['clientSyncId'] != id ||
+                payload['candidateId'] != item.candidateId ||
+                !active()) throw StateError('Changed session');
+            // The phone folder is an extra copy. It must not hold up a sync.
+            Future<void> copy(CopyState state) async {
+              try {
+                await PhoneCopy.verifier(scope, payload,
+                        rollNo: item.rollNo, state: state)
+                    .save(askPermission: false);
+              } catch (_) {}
+            }
 
-  Set<String> _collectSyncedIds(dynamic body, List<PendingVerification> batch) {
-    final all = batch.map((e) => e.clientSyncId).toSet();
-    if (body is! Map) return all;
-
-    final data = body['data'] is Map ? body['data'] : body;
-    final ids = <String>{};
-
-    void addFrom(dynamic listOrIds) {
-      if (listOrIds is List) {
-        for (final it in listOrIds) {
-          if (it is Map && it['clientSyncId'] != null) {
-            ids.add(it['clientSyncId'].toString());
-          } else if (it is String) {
-            ids.add(it);
+            await copy(CopyState.pending);
+            if (!active()) break;
+            final direct = id == directId;
+            final res = direct
+                ? await VerifierApiService.to.post(
+                    VerifierApiService.urlVerify(item.candidateId),
+                    Json.from(payload)..remove('candidateId'))
+                : await VerifierApiService.to.post(VerifierApiService.urlSync, {
+                    'items': [payload]
+                  });
+            if (!acceptedSubmission(res.statusCode, res.body,
+                bulkId: direct ? null : id)) {
+              debugPrint('Verification not confirmed: '
+                  '${submissionFailure(res.statusCode, res.body)}');
+              failed++;
+              continue;
+            }
+            // Mark first: acknowledging unlocks this candidate for recapture.
+            await copy(CopyState.synced);
+            if (folder == null) {
+              await _legacy.delete(id);
+            } else {
+              await folder.acknowledge();
+            }
+            if (active()) pending.removeWhere((r) => r.clientSyncId == id);
+            success++;
+          } catch (_) {
+            failed++;
           }
         }
       }
+    } catch (_) {
+      if (active()) queueError.value = true;
+      failed++;
+    } finally {
+      isSyncing.value = false;
+      if (_again) {
+        _again = false;
+        unawaited(syncAll());
+      }
     }
+    return SyncResult(
+        success: success,
+        failed: failed,
+        remaining: pending.length,
+        offline: offline);
+  }
 
-    // synced + duplicate/already-synced count as resolved (no need to retry)
-    addFrom(data['synced']);
-    addFrom(data['duplicates']);
-    addFrom(data['duplicate']);
-    addFrom(data['alreadySynced']);
-    addFrom(data['already_synced']);
-
-    if (ids.isEmpty && (body['status'] == true || data['status'] == true)) {
-      return all;
-    }
-    return ids.where(all.contains).toSet();
+  @override
+  void onClose() {
+    _timer?.cancel();
+    _connection?.cancel();
+    super.onClose();
   }
 }
 

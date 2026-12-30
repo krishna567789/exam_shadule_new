@@ -3,6 +3,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'candidates_screen.dart';
 import 'dashboard_screen.dart';
 import 'profile_screen.dart';
+import '../widgets/main_storage_prompt.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -19,6 +20,14 @@ class _HomeScreenState extends State<HomeScreen> {
     const DashboardScreen(),
     ProfileScreen(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) offerMainStorage(context);
+    });
+  }
 
   void _onItemTapped(int index) {
     setState(() {

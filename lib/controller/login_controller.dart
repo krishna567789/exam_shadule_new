@@ -337,7 +337,7 @@ class LoginController extends BaseController {
       Get.offAll(() => const LoginScreen());
       Get.snackbar("Logged Out", "Session terminated successfully.");
     } catch (e) {
-      print("Logout Error: $e");
+      showError('Logout incomplete. Sync pending attendance and try again.');
     }
   }
 }

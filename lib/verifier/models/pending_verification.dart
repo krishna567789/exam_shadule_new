@@ -1,6 +1,5 @@
-/// One queued verification created while offline (or when submit failed).
-/// Stored in Hive box `vse_pending_sync_box` as a JSON string keyed by
-/// [clientSyncId] until it is pushed through `/api/verifiers/mobile/sync`.
+/// A committed verification, also used without its payload in the queue UI.
+/// Legacy Hive rows keep the same wire format for upgrade compatibility.
 class PendingVerification {
   final String clientSyncId;
   final String candidateId;

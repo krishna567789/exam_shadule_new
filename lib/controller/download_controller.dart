@@ -12,6 +12,7 @@ import '../services/socket_service.dart';
 import '../services/api_service.dart';
 import '../services/storage_service.dart';
 import 'base_controller.dart';
+import 'dashboard_controller.dart';
 
 class DownloadController extends BaseController {
   Database? _database;
@@ -85,6 +86,10 @@ class DownloadController extends BaseController {
 
   Future<void> deleteStudentDetails() async {
     var box = Hive.box('candidates_box');
+    if (_hasLegacyQueue(box)) {
+      showError('Sync existing attendance before removing the list.');
+      return;
+    }
     await box.clear();
 
     await ensureDatabaseInitialized();
@@ -92,7 +97,15 @@ class DownloadController extends BaseController {
     totalStudents.value = 0;
   }
 
+  bool _hasLegacyQueue(Box box) =>
+      box.values.whereType<Map>().any(isUnsentLegacyRecord);
+
   Future<void> fetchAndStoreData() async {
+    if (isDownloading.value) return;
+    if (_hasLegacyQueue(Hive.box('candidates_box'))) {
+      showError('Sync existing attendance before refreshing candidates.');
+      return;
+    }
     try {
       isDownloading.value = true;
       downloadProgress.value = 0.0;
@@ -195,12 +208,17 @@ class DownloadController extends BaseController {
         var box = Hive.box('candidates_box');
         await box.clear();
         List<Map<String, dynamic>> studentList = candidates.map((e) => Map<String, dynamic>.from(e)).toList();
+        for (final student in studentList) {
+          // Present in the server's own list means the server has it.
+          if (student['attendanceStatus'] == true) student['syncStatus'] = true;
+        }
         await box.addAll(studentList);
         downloadProgress.value = 1.0;
         totalStudents.value = box.length;
 
         showSuccess("Success", "Downloaded ${box.length} candidates successfully.");
         _cacheImagesInBackground(studentList);
+        if (Get.isRegistered<DashboardController>()) Get.find<DashboardController>().backgroundSync();
       } else {
         showError("Failed to download data: ${response.reasonPhrase}");
       }
@@ -236,7 +254,15 @@ class DownloadController extends BaseController {
         await updateImg('leftThumb', 'localLeftThumbPath', 'left_thumb');
         await updateImg('rightThumb', 'localRightThumbPath', 'right_thumb');
 
-        if (modified && i < box.length) await box.putAt(i, student);
+        if (modified && i < box.length) {
+          // Downloads can finish after a candidate has already been captured.
+          final latest = Map<String,dynamic>.from(box.getAt(i) as Map);
+          if ((latest['id'] ?? latest['_id']) != (student['id'] ?? student['_id'])) continue;
+          for (final key in ['localPhotoPath','localThumbPath','localLivePhotoPath','localLeftThumbPath','localRightThumbPath']) {
+            if (student[key] != null) latest[key] = student[key];
+          }
+          await box.putAt(i,latest);
+        }
       }
     } catch (e) {
       print("Background image cache completed: $e");

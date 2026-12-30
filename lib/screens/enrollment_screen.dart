@@ -7,6 +7,10 @@ import 'package:hive/hive.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/candidate.dart';
+import '../services/capture_store.dart';
+import '../services/phone_copy.dart';
+import '../widgets/save_to_phone_button.dart';
+import 'package:uuid/uuid.dart';
 import 'package:get/get.dart';
 import '../controller/device_info_controller.dart';
 import '../controller/dashboard_controller.dart';
@@ -30,91 +34,99 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
   Uint8List? _rightThumbImage;
 
   String? _activeScan;
+  CaptureFolder? _folder;
+  final _scope = CaptureScope.operator();
+  final Map<String,Json> _parts = {};
+  String? _notice;
+  String? _phonePath;
+  String? _phoneError;
+  bool _loading = true;
+  bool _pending = false;
+  bool get _busy => _loading || _activeScan != null || _pending || _folder == null;
 
   @override
   void initState() {
     super.initState();
     _deviceInfoController.clearBiometricData();
-    _loadExistingData();
+    _restore();
   }
 
-  void _loadExistingData() {
+  int _index(Box box) {
+    if (_scope.key != CaptureScope.operator().key) return -1;
+    for (var i = 0; i < box.length; i++) {
+      final row = box.getAt(i) as Map;
+      if ((row['id'] ?? row['_id']).toString() == widget.candidate.id &&
+          _scope.accepts(row)) return i;
+    }
+    return -1;
+  }
+
+  Future<void> _restore() async {
     try {
+      final c = widget.candidate;
       final box = Hive.box('candidates_box');
-      for (var i = 0; i < box.length; i++) {
-        var item = Map<String, dynamic>.from(box.getAt(i) as Map);
-        if ((item['id'] ?? item['_id']).toString() == widget.candidate.id) {
-          if (item['biometricData'] != null && item['biometricData'] is Map) {
-            Map<String, dynamic> bData = Map<String, dynamic>.from(item['biometricData']);
-            _deviceInfoController.leftBiometricData.addAll(bData);
-            _deviceInfoController.rightBiometricData.addAll(bData);
-          }
-          setState(() {
-            if (item['livePhotoBase64'] != null) {
-              String base64 = item['livePhotoBase64'].toString().split(',').last;
-              _livePhotoImage = base64Decode(base64);
-              _livePhotoCaptured = true;
-            } else if (item['localLivePhotoPath'] != null && File(item['localLivePhotoPath']).existsSync()) {
-              _livePhotoImage = File(item['localLivePhotoPath']).readAsBytesSync();
-              _livePhotoCaptured = true;
-            } else if (item['livePhoto'] != null && item['livePhoto'].toString().startsWith('http')) {
-              _fetchAndSetBytes(item['livePhoto'].toString(), 'live');
-            }
-
-            if (item['leftThumbBase64'] != null) {
-              String base64 = item['leftThumbBase64'].toString().split(',').last;
-              _leftThumbImage = base64Decode(base64);
-              _leftThumbScanned = true;
-            } else if (item['localLeftThumbPath'] != null && File(item['localLeftThumbPath']).existsSync()) {
-              _leftThumbImage = File(item['localLeftThumbPath']).readAsBytesSync();
-              _leftThumbScanned = true;
-            } else if (item['leftThumb'] != null && item['leftThumb'].toString().startsWith('http')) {
-              _fetchAndSetBytes(item['leftThumb'].toString(), 'left');
-            }
-
-            if (item['rightThumbBase64'] != null) {
-              String base64 = item['rightThumbBase64'].toString().split(',').last;
-              _rightThumbImage = base64Decode(base64);
-              _rightThumbScanned = true;
-            } else if (item['localRightThumbPath'] != null && File(item['localRightThumbPath']).existsSync()) {
-              _rightThumbImage = File(item['localRightThumbPath']).readAsBytesSync();
-              _rightThumbScanned = true;
-            } else if (item['rightThumb'] != null && item['rightThumb'].toString().startsWith('http')) {
-              _fetchAndSetBytes(item['rightThumb'].toString(), 'right');
-            }
-          });
-          break;
-        }
+      final index = _index(box);
+      if (index < 0) throw StateError('Candidate not in this session');
+      final row = await (await CaptureStore.instance).operatorRecord(_scope,box.getAt(index) as Map);
+      final folder = await (await CaptureStore.instance).begin(_scope,{
+        'id':c.id,'rollNo':c.rollNo,'name':c.name,
+      });
+      _pending = await folder.pending;
+      for (final key in ['photo','left','right']) {
+        final part = await folder.read(key);
+        if (part != null) _parts[key] = part;
       }
-    } catch (e) {
-      debugPrint("Error loading existing data: $e");
+      if (!mounted) return;
+      Uint8List? image(String key,String storedKey) {
+        final raw = _parts[key]?['image'] ??
+            (row['attendanceStatus'] == true ? row[storedKey] : null);
+        if (raw == null || raw.toString().isEmpty) return null;
+        return base64Decode(raw.toString().split(',').last);
+      }
+      _livePhotoImage = image('photo','livePhotoBase64');
+      _leftThumbImage = image('left','leftThumbBase64');
+      _rightThumbImage = image('right','rightThumbBase64');
+      _livePhotoCaptured = _livePhotoImage?.isNotEmpty == true;
+      _leftThumbScanned = _leftThumbImage?.isNotEmpty == true;
+      _rightThumbScanned = _rightThumbImage?.isNotEmpty == true;
+      _folder = folder;
+      _notice = _pending ? 'Already submitted. Sync this record before recapturing.'
+          : _parts.isEmpty ? 'Each capture is saved on this device.'
+          : 'Saved draft restored. Continue with the remaining steps.';
+      // Bring the phone folder up to date if the app closed in between.
+      if (_parts.isNotEmpty) await _autoSaveToPhone();
+    } catch (_) {
+      _notice = 'Could not open local storage. Check free space and the exam session, then reopen.';
+    } finally {
+      if (mounted) setState(()=>_loading = false);
     }
   }
 
-  Future<void> _fetchAndSetBytes(String url, String type) async {
+  Future<void> _scan(String side) async {
+    if (_busy) return;
+    setState(()=>_activeScan = side);
     try {
-      final request = await HttpClient().getUrl(Uri.parse(url));
-      final response = await request.close();
-      if (response.statusCode == 200) {
-        final bytes = await response.fold<List<int>>([], (prev, elem) => prev..addAll(elem));
-        final uint8list = Uint8List.fromList(bytes);
-        if (mounted) {
-          setState(() {
-            if (type == 'live') {
-              _livePhotoImage = uint8list;
-              _livePhotoCaptured = true;
-            } else if (type == 'left') {
-              _leftThumbImage = uint8list;
-              _leftThumbScanned = true;
-            } else if (type == 'right') {
-              _rightThumbImage = uint8list;
-              _rightThumbScanned = true;
-            }
-          });
-        }
+      final ok = await _deviceInfoController.scanFingerPrint(scanType:side,showToasts:false);
+      if (!ok) {
+        _notice = _deviceInfoController.lastScanError ?? 'Scan cancelled or unsuccessful. Try again.';
+        return;
       }
-    } catch (e) {
-      debugPrint("Error fetching network image: $e");
+      final part = _deviceInfoController.capturedPart(side);
+      _parts[side] = await _folder!.savePart(side,part);
+      final image = base64Decode(part['image']);
+      if (side == 'left') {
+        _leftThumbScanned = true;
+        _leftThumbImage = image;
+      } else {
+        _rightThumbScanned = true;
+        _rightThumbImage = image;
+      }
+      _notice = '${side == "left" ? "Left" : "Right"} thumb saved on this device.';
+      await _autoSaveToPhone();
+    } catch (_) {
+      _notice = 'New scan was not saved. Check storage and scan again.';
+    } finally {
+      if (mounted) setState(()=>_activeScan = null);
     }
   }
 
@@ -133,16 +145,13 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
   }
 
   Future<void> _captureLivePhoto() async {
-    var status = await Permission.camera.status;
-    if (!status.isGranted) {
-      status = await Permission.camera.request();
-      if (!status.isGranted) {
-        Get.snackbar("Permission Denied", "Camera permission required.");
+    if (_busy) return;
+    setState(()=>_activeScan = 'photo');
+    try {
+      if (!await Permission.camera.request().isGranted) {
+        _notice = 'Allow camera access to take a live photo.';
         return;
       }
-    }
-
-    try {
       final ImagePicker picker = ImagePicker();
       final XFile? photo = await picker.pickImage(
         source: ImageSource.camera,
@@ -151,108 +160,146 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
       );
       if (photo != null) {
         final Uint8List bytes = await photo.readAsBytes();
-        final Uint8List? compressed = await _compressBytes(bytes);
-        setState(() {
-          _livePhotoImage = compressed;
-          _livePhotoCaptured = true;
-        });
+        final compressed = await _compressBytes(bytes) ?? bytes;
+        if (compressed.isEmpty) throw StateError('No image');
+        final part = {'image':base64Encode(compressed)};
+        _parts['photo'] = await _folder!.savePart('photo',part);
+        _livePhotoImage = compressed;
+        _livePhotoCaptured = true;
+        _notice = 'Live photo saved on this device.';
+        await _autoSaveToPhone();
       }
-    } catch (e) {
-      debugPrint("Error picking photo: $e");
+    } catch (_) {
+      _notice = 'Photo not saved. Check the camera and storage, then try again.';
+    } finally {
+      if (mounted) setState(()=>_activeScan = null);
     }
   }
 
-  bool get _isAllComplete =>
+  bool get _isAllComplete => !_busy &&
       _livePhotoCaptured && _leftThumbScanned && _rightThumbScanned;
 
   @override
   void dispose() {
-    if (_activeScan != null) _deviceInfoController.cancelScan();
+    if (_activeScan == 'left' || _activeScan == 'right') _deviceInfoController.cancelScan();
     super.dispose();
   }
 
-  void _handleSave() async {
+  /// The roster row plus everything captured so far, as it will be submitted.
+  /// The times are those of the captures, not of the submission or the sync.
+  Json _withCaptures(Json student) {
+    final captured = lastCaptureTime(_parts.values) ??
+        student['attendanceTime']?.toString() ?? utcTime(DateTime.now());
+    final fingers = lastCaptureTime([_parts['left'],_parts['right']]) ??
+        student['biometricTime']?.toString() ?? captured;
+    final device = [_parts['right'],_parts['left']]
+        .map((part) => part?['serialNumber']?.toString().trim() ?? '')
+        .firstWhere((id) => id.isNotEmpty, orElse: () => '');
+    final bio = <String,dynamic>{
+      if (student['biometricData'] is Map) ...Map<String,dynamic>.from(student['biometricData']),
+      for (final key in ['left','right'])
+        if (_parts.containsKey(key)) ...Map<String,dynamic>.from(_parts[key]!['data']),
+    };
+    return {
+      ...student,
+      'attendanceTime':captured,'biometricTime':fingers,
+      if (device.isNotEmpty) 'capturedDevice':device,
+      if (_livePhotoImage != null) 'livePhotoBase64':'data:image/jpeg;base64,${base64Encode(_livePhotoImage!)}',
+      if (_leftThumbImage != null) 'leftThumbBase64':'data:image/png;base64,${base64Encode(_leftThumbImage!)}',
+      if (_rightThumbImage != null) 'rightThumbBase64':'data:image/png;base64,${base64Encode(_rightThumbImage!)}',
+      if (bio.isNotEmpty) 'biometricData':bio,
+      'biometricTemplate':bio['Left_TemplateBase64'] ?? bio['Right_TemplateBase64'] ?? student['biometricTemplate'],
+    };
+  }
+
+  /// One folder per candidate, in the upload format. See [PhoneCopy].
+  Future<String> _saveToPhone() async {
+    if (_livePhotoImage == null && _leftThumbImage == null && _rightThumbImage == null) {
+      throw const PhoneCopyException('Nothing to save yet. Capture a photo or finger first.');
+    }
+    final index = _index(Hive.box('candidates_box'));
+    if (index < 0 || !Get.isRegistered<DashboardController>()) {
+      throw const PhoneCopyException('Session changed. Open the candidate again.');
+    }
+    final submitted = await _folder!.read('submission');
+    final student = submitted ?? _withCaptures(
+        await (await CaptureStore.instance).operatorRecord(_scope,Hive.box('candidates_box').getAt(index) as Map));
+    return PhoneCopy.operator(_scope, student,
+        Get.find<DashboardController>().uploadBody(student),
+        state: submitted == null ? CopyState.draft : CopyState.pending).save();
+  }
+
+  /// The encrypted capture is already safe. A failure here is only reported.
+  Future<void> _autoSaveToPhone() async {
+    try {
+      _phonePath = await _saveToPhone();
+      _phoneError = null;
+    } on PhoneCopyException catch (e) {
+      _phonePath = null;
+      _phoneError = e.message;
+    } catch (_) {
+      _phonePath = null;
+      _phoneError = 'Phone folder not updated. Tap to try again.';
+    }
+  }
+
+  Future<void> _handleSave() async {
+    if (!_isAllComplete) return;
+    setState(()=>_activeScan='submit');
     try {
       final box = Hive.box('candidates_box');
-      int index = -1;
-      Map<String, dynamic>? studentData;
-      
-      for (int i = 0; i < box.length; i++) {
-        var item = Map<String, dynamic>.from(box.getAt(i) as Map);
-        if ((item['id'] ?? item['_id']).toString() == widget.candidate.id) {
-          index = i;
-          studentData = item;
-          break;
+      final index = _index(box);
+      if (index < 0) throw StateError('Candidate no longer in session');
+      final student = _withCaptures(
+          await (await CaptureStore.instance).operatorRecord(_scope,box.getAt(index) as Map));
+      student.addAll({
+        'attendanceStatus':true,'biometricStatus':true,
+        'syncStatus':false,'syncFailed':false,
+        'captureId':const Uuid().v4(), 'captureScope':_scope.key,
+      });
+
+      // The folder is authoritative. Hive is a view for the existing roster.
+      await _folder!.submit(student);
+      _pending = true;
+      await _autoSaveToPhone();
+      try {
+        final summary = await _folder!.operatorRow(student);
+        final current = _index(box);
+        if (current >= 0) {
+          await box.putAt(current,summary);
+          await box.flush();
         }
+      } catch (_) {
+        // Sync rebuilds the roster row from the encrypted submission.
       }
-
-      if (index != -1 && studentData != null) {
-        studentData['attendanceStatus'] = true;
-        studentData['attendanceTime'] = DateTime.now().toIso8601String();
-        studentData['biometricStatus'] = true;
-        studentData['biometricTime'] = DateTime.now().toIso8601String();
-        studentData['syncStatus'] = false;
-        studentData['syncFailed'] = false;
-
-        if (_livePhotoImage != null) {
-          studentData['livePhotoBase64'] = "data:image/jpeg;base64,${base64Encode(_livePhotoImage!)}";
-        }
-        if (_leftThumbImage != null) {
-          studentData['leftThumbBase64'] = "data:image/png;base64,${base64Encode(_leftThumbImage!)}";
-        }
-        if (_rightThumbImage != null) {
-          studentData['rightThumbBase64'] = "data:image/png;base64,${base64Encode(_rightThumbImage!)}";
-        }
-        if (_deviceInfoController.fingerprintTemplate != null) {
-          studentData['biometricTemplate'] = base64Encode(_deviceInfoController.fingerprintTemplate!);
-        }
-
-        Map<String, dynamic> fullBiometricData = {};
-        if (studentData['biometricData'] != null && studentData['biometricData'] is Map) {
-          fullBiometricData.addAll(Map<String, dynamic>.from(studentData['biometricData'] as Map));
-        }
-        if (_deviceInfoController.leftBiometricData.isNotEmpty) {
-          fullBiometricData.addAll(_deviceInfoController.leftBiometricData);
-        }
-        if (_deviceInfoController.rightBiometricData.isNotEmpty) {
-          fullBiometricData.addAll(_deviceInfoController.rightBiometricData);
-        }
-        if (fullBiometricData.isNotEmpty) {
-          studentData['biometricData'] = fullBiometricData;
-        }
-
-        await box.putAt(index, studentData);
-        Navigator.pop(context);
-        Get.snackbar('Success', 'Attendance recorded locally. Syncing in background.', backgroundColor: Colors.green);
-        
-        // Trigger background sync
-        try {
-          final DashboardController dashboardController = Get.isRegistered<DashboardController>() 
-              ? Get.find<DashboardController>() 
-              : Get.put(DashboardController());
-          dashboardController.backgroundSync();
-        } catch (e) {
-          print("Error triggering background sync: $e");
-        }
+      if (Get.isRegistered<DashboardController>()) {
+        Get.find<DashboardController>().backgroundSync();
       }
-    } catch (e) {
-      Get.snackbar('Error', 'Failed to save: $e', backgroundColor: Colors.red);
+      if (!mounted) return;
+      Navigator.pop(context);
+      Get.snackbar('Saved on device', 'Attendance queued for sync.',backgroundColor:Colors.green);
+    } catch (_) {
+      _notice = _pending ? 'Saved on device. Retry sync from the dashboard.'
+          : 'Submission not saved. Check free space and retry. Saved captures are retained.';
+    } finally {
+      if (mounted) setState(()=>_activeScan=null);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    const Color cyberBlue = Color(0xFF2196F3);
     final Color textMuted = Theme.of(context).brightness == Brightness.light ? const Color(0xFF64748B) : Colors.white70;
 
-    return Scaffold(
+    return PopScope(
+      canPop: _activeScan == null,
+      child: Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
           icon: Icon(Icons.arrow_back, color: Theme.of(context).primaryColor),
-          onPressed: () => Navigator.pop(context),
+          onPressed: _activeScan == null ? () => Navigator.pop(context) : null,
         ),
         title: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -298,7 +345,12 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 12),
+                      if (_loading || _activeScan == 'submit' || _activeScan == 'photo')
+                        const LinearProgressIndicator()
+                      else if (_notice != null)
+                        Text(_notice!,textAlign: TextAlign.center,style: const TextStyle(fontSize:13)),
+                      const SizedBox(height: 12),
                       _buildCaptureCard(
                         title: 'Live Photo',
                         subtitle: _livePhotoCaptured ? 'Captured' : 'Required',
@@ -306,7 +358,7 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                         isCompleted: _livePhotoCaptured,
                         buttonText: 'Capture',
                         imageBytes: _livePhotoImage,
-                        onPressed: _captureLivePhoto,
+                        onPressed: _busy ? null : _captureLivePhoto,
                       ),
                       const SizedBox(height: 12),
                       Row(
@@ -320,17 +372,7 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                             buttonText: 'Scan',
                             imageBytes: _leftThumbImage,
                             onCancel: _deviceInfoController.cancelScan,
-                            onPressed: _activeScan != null ? null : () async {
-                              setState(() => _activeScan = 'left');
-                              bool success = await _deviceInfoController.scanFingerPrint(scanType: 'left');
-                              setState(() {
-                                _activeScan = null;
-                                if (success) {
-                                  _leftThumbScanned = true;
-                                  _leftThumbImage = _deviceInfoController.leftFingerprintImage ?? _deviceInfoController.fingerprintImage;
-                                }
-                              });
-                            },
+                            onPressed: _busy ? null : () => _scan('left'),
                           )),
                           const SizedBox(width: 12),
                           Expanded(child: _buildGridCaptureCard(
@@ -342,19 +384,15 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                             buttonText: 'Scan',
                             imageBytes: _rightThumbImage,
                             onCancel: _deviceInfoController.cancelScan,
-                            onPressed: _activeScan != null ? null : () async {
-                              setState(() => _activeScan = 'right');
-                              bool success = await _deviceInfoController.scanFingerPrint(scanType: 'right');
-                              setState(() {
-                                _activeScan = null;
-                                if (success) {
-                                  _rightThumbScanned = true;
-                                  _rightThumbImage = _deviceInfoController.rightFingerprintImage ?? _deviceInfoController.fingerprintImage;
-                                }
-                              });
-                            },
+                            onPressed: _busy ? null : () => _scan('right'),
                           )),
                         ],
+                      ),
+                      const SizedBox(height: 16),
+                      SaveToPhoneButton(
+                        path: _phonePath,
+                        error: _phoneError,
+                        onSave: _folder == null || _activeScan != null ? null : _saveToPhone,
                       ),
                     ],
                   ),
@@ -378,7 +416,7 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
           ),
         ),
       ),
-    );
+    ));
   }
 
   Widget _buildHudCard({required Widget child}) {
@@ -614,7 +652,7 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(title, style: GoogleFonts.outfit(fontWeight: FontWeight.bold, fontSize: 14)),
-                  Row(
+                  Wrap(
                     children: [
                       Text(
                         subtitle,

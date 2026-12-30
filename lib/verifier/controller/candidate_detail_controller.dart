@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -11,6 +12,8 @@ import '../services/api_service.dart';
 
 import '../services/sync_service.dart';
 import '../../controller/base_controller.dart';
+import '../../services/capture_store.dart';
+import '../../services/phone_copy.dart';
 import 'candidates_controller.dart';
 import 'dashboard_controller.dart';
 import '../../controller/device_info_controller.dart';
@@ -18,11 +21,22 @@ import '../../controller/device_info_controller.dart';
 /// Candidate detail + verification submission.
 ///
 /// Online:  POST /mobile/candidates/:id/verify
-/// Offline: enqueue to Hive and later bulk-sync via /mobile/sync
+/// Queue the encrypted record first and retry via /mobile/sync.
 class VerifierCandidateDetailController extends BaseController {
   static const _uuid = Uuid();
 
   final candidate = Rxn<Candidate>();
+  final storageMessage = 'Opening local draft…'.obs;
+  final ready = false.obs;
+  final folderOpen = false.obs;
+  final phonePath = Rxn<String>();
+  final phoneError = Rxn<String>();
+  CaptureFolder? _folder;
+  Timer? _manualTimer;
+  Future<void> _manualSaves = Future.value();
+  CaptureScope? _scope;
+  final _parts = <String, Json>{};
+  bool get busy => anyScanInProgress || isLoading || !ready.value;
   final capturedLeftQuality = Rxn<int>();
   final capturedRightQuality = Rxn<int>();
   final capturedLeftImage = Rxn<Uint8List>();
@@ -38,8 +52,8 @@ class VerifierCandidateDetailController extends BaseController {
   final enrolledLeftTemplate = Rxn<Uint8List>();
   final enrolledRightTemplate = Rxn<Uint8List>();
   final isBiometricJsonLoaded = false.obs;
-  final enrolledSidesIdentical =
-      false.obs; // both left and right enrolled templates are identical on the server
+  final enrolledSidesIdentical = false
+      .obs; // both left and right enrolled templates are identical on the server
   final matchState = 'waiting'
       .obs; // 'waiting' | 'matched' | 'mismatch' | 'no_template' | 'error'
   final matchScore = Rxn<int>();
@@ -64,6 +78,34 @@ class VerifierCandidateDetailController extends BaseController {
   /// Block other scan/match button while an operation is in progress.
   bool get anyScanInProgress =>
       scanningSide.value != null || matchingSide.value != null;
+
+  bool get isLeftCaptured =>
+      (capturedLeftImage.value != null &&
+          capturedLeftImage.value!.isNotEmpty) ||
+      (capturedLeftImageUrl.value?.trim().isNotEmpty ?? false);
+
+  bool get isRightCaptured =>
+      (capturedRightImage.value != null &&
+          capturedRightImage.value!.isNotEmpty) ||
+      (capturedRightImageUrl.value?.trim().isNotEmpty ?? false);
+
+  // Only captures from the current draft count toward a new submission.
+  bool get areBothFingersCaptured =>
+      isLeftCaptured &&
+      isRightCaptured &&
+      _parts.containsKey('left') &&
+      _parts.containsKey('right');
+
+  /// Both LEFT and RIGHT finger captures are required in Biometric Mode.
+  bool get canSubmitVerification =>
+      !busy && (isManualVerification.value || areBothFingersCaptured);
+
+  String get missingFingersLabel {
+    if (_parts.isEmpty || (!isLeftCaptured && !isRightCaptured)) {
+      return 'LEFT and RIGHT fingers';
+    }
+    return !isLeftCaptured ? 'LEFT finger' : 'RIGHT finger';
+  }
 
   @override
   void onInit() {
@@ -122,12 +164,83 @@ class VerifierCandidateDetailController extends BaseController {
 
     // Check if enrolled templates are already in candidate.biometric
     _extractTemplatesFromBiometric(c.biometric);
+  }
 
-    // Fetch full biometric JSON from biometricJsonUrl
-    _fetchBiometricJson(c);
+  /// Remarks are saved shortly after typing stops, the switch at once.
+  void onRemarksChanged(String _) {
+    _manualTimer?.cancel();
+    _manualTimer = Timer(const Duration(milliseconds: 600), _saveManualDraft);
+  }
+
+  /// Writes run one after another so the latest choice is always the one kept.
+  void _saveManualDraft() {
+    _manualTimer?.cancel();
+    final folder = _folder;
+    if (folder == null || !ready.value) return;
+    final draft = {
+      'isManual': isManualVerification.value,
+      'remarks': remarksCtl.text,
+    };
+    // Nothing captured and manual mode off: there is no copy to update.
+    final phone = _parts.isEmpty && !isManualVerification.value
+        ? null
+        : _autoSaveToPhone();
+    _manualSaves = _manualSaves.then((_) async {
+      await phone;
+      try {
+        await folder.saveManual(draft);
+      } catch (_) {
+        if (!isClosed && ready.value) {
+          storageMessage.value =
+              'Manual mode and remarks were not saved. Check free space.';
+        }
+      }
+    });
+  }
+
+  /// One folder per candidate, in the upload format. See [PhoneCopy].
+  /// The payload is built before the first await: the screen may close.
+  Future<String> saveToPhone() async {
+    final c = candidate.value;
+    final folder = _folder;
+    final scope = _scope;
+    if (c == null || folder == null || scope == null) {
+      throw const PhoneCopyException('Open the candidate again, then save.');
+    }
+    final empty = _parts.isEmpty && !isManualVerification.value;
+    final Json draft = {...buildPayload(), 'candidateId': c.id};
+    final submitted = (await folder.read('submission'))?['payload'];
+    if (submitted == null && empty) {
+      throw const PhoneCopyException(
+          'Nothing to save yet. Capture a finger first.');
+    }
+    return PhoneCopy.verifier(scope, submitted is Json ? submitted : draft,
+            rollNo: c.rollNo,
+            state: submitted is Json ? CopyState.pending : CopyState.draft)
+        .save();
+  }
+
+  /// The encrypted capture is already safe. A failure here is only reported.
+  Future<void> _autoSaveToPhone() async {
+    String? path, error;
+    try {
+      path = await saveToPhone();
+    } on PhoneCopyException catch (e) {
+      error = e.message;
+    } catch (_) {
+      error = 'Phone folder not updated. Tap to try again.';
+    }
+    if (isClosed) return;
+    phonePath.value = path;
+    phoneError.value = error;
   }
 
   void toggleManualVerification(bool val) {
+    _applyManual(val);
+    _saveManualDraft();
+  }
+
+  void _applyManual(bool val) {
     isManualVerification.value = val;
     if (val) {
       verificationStatus.value = 'verified';
@@ -423,8 +536,9 @@ class VerifierCandidateDetailController extends BaseController {
     }
 
     // Apply Captured Images & Quality (ONLY for verified candidates and if no live scan done in this session)
-    final isVerified = candidate.value?.status.toLowerCase().trim() == 'verified' ||
-        verificationStatus.value == 'verified';
+    final isVerified =
+        candidate.value?.status.toLowerCase().trim() == 'verified' ||
+            verificationStatus.value == 'verified';
 
     if (isVerified && lastScannedTemplate.value == null) {
       if (leftImgStr != null && leftImgStr!.isNotEmpty) {
@@ -478,9 +592,6 @@ class VerifierCandidateDetailController extends BaseController {
     }
   }
 
-  String _hexPrefix(Uint8List bytes, [int n = 6]) =>
-      bytes.take(n).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
   void _extractTemplatesFromBiometric(CandidateBiometric bio) {
     if (bio.leftTemplateBase64.isNotEmpty &&
         enrolledLeftTemplate.value == null) {
@@ -510,27 +621,14 @@ class VerifierCandidateDetailController extends BaseController {
         fullUrl =
             '${VerifierApiService.baseUrl}/${fullUrl.replaceFirst(RegExp(r'^/+'), '')}';
       }
-      print("🌐 Fetching biometric JSON from: $fullUrl");
-
-      http.Response res;
       final uri = Uri.parse(fullUrl);
-      // For S3 or external URLs, do NOT attach Bearer tokens because S3 rejects them
-      final isExternal = !uri.host.contains('ubroapi.space');
-      if (isExternal) {
-        try {
-          res = await http.get(uri).timeout(const Duration(seconds: 40));
-        } catch (_) {
-          res = await VerifierApiService.to
+      if (uri.scheme != 'https') return;
+      final res = uri.origin == Uri.parse(VerifierApiService.baseUrl).origin
+          ? await VerifierApiService.to
               .get(fullUrl)
-              .timeout(const Duration(seconds: 40));
-        }
-      } else {
-        res = await VerifierApiService.to
-            .get(fullUrl)
-            .timeout(const Duration(seconds: 40));
-      }
-
-      print("📥 Biometric JSON Status: ${res.statusCode}");
+              .timeout(const Duration(seconds: 10))
+          : await http.get(uri).timeout(const Duration(seconds: 10));
+      if (isClosed || candidate.value?.id != c.id) return;
       if (res.statusCode == 200) {
         final dynamic decoded = jsonDecode(res.body);
         Map<String, dynamic> rootMap = {};
@@ -590,6 +688,8 @@ class VerifierCandidateDetailController extends BaseController {
           rollNo: c.rollNo,
           studentId: c.studentId,
           applicationId: c.applicationId,
+          registrationNo: c.registrationNo,
+          barcode: c.barcode,
           name: c.name,
           fatherName: c.fatherName,
           motherName: c.motherName,
@@ -606,94 +706,222 @@ class VerifierCandidateDetailController extends BaseController {
           biometricObj: mergedBio,
           verificationBiometric: c.verificationBiometric,
         );
+        await _saveReference();
       }
     } catch (e) {
-      print("Biometric JSON fetch note: $e");
+      // Keep the previously saved matching reference when offline.
+    }
+  }
+
+  Future<void> _saveReference() async {
+    final c = candidate.value;
+    if (_folder == null ||
+        c == null ||
+        isClosed ||
+        (enrolledLeftTemplate.value == null &&
+            enrolledRightTemplate.value == null)) return;
+    try {
+      await _folder!.cacheReference({
+        'rollNo': c.rollNo,
+        'url': c.biometric.biometricJsonUrl,
+        if (enrolledLeftTemplate.value != null)
+          'left': base64Encode(enrolledLeftTemplate.value!),
+        if (enrolledRightTemplate.value != null)
+          'right': base64Encode(enrolledRightTemplate.value!),
+      });
+    } catch (_) {
+      storageMessage.value =
+          'Could not cache matching templates for offline use.';
+    }
+  }
+
+  Future<void> _openDraft(Candidate c) async {
+    final scope = CaptureScope.verifier();
+    _scope = scope;
+    if (!scope.accepts({'examId': c.examId, 'centerId': c.centerId})) {
+      storageMessage.value = 'Candidate outside this assignment.';
+      return;
+    }
+    try {
+      final folder = await (await CaptureStore.instance).begin(scope, {
+        'id': c.id,
+        'name': c.name,
+        'rollNo': c.rollNo,
+      });
+      if (isClosed) return;
+      _folder = folder;
+      folderOpen.value = true;
+      if (await folder.pending) {
+        storageMessage.value =
+            'Already submitted. Sync the queued record before recapturing.';
+        return;
+      }
+      final ref = await folder.read('reference');
+      if (ref != null &&
+          ref['rollNo'] == c.rollNo &&
+          (c.biometric.biometricJsonUrl.isEmpty ||
+              ref['url'] == c.biometric.biometricJsonUrl)) {
+        enrolledLeftTemplate.value ??= _decodeTemplate(ref['left'] ?? '');
+        enrolledRightTemplate.value ??= _decodeTemplate(ref['right'] ?? '');
+        _checkEnrolledSanity();
+      }
+      for (final side in ['left', 'right']) {
+        final part = await folder.read(side);
+        if (part != null) _parts[side] = part;
+      }
+      final manual = await folder.read('manual');
+      if (isClosed) return;
+      if (manual != null) {
+        remarksCtl.text = manual['remarks'] ?? '';
+        if (manual['isManual'] == true) _applyManual(true);
+      }
+      if (_parts.isNotEmpty) {
+        // Restore only this unfinished session. A prior completed verification
+        // is never a substitute for either of the current live captures.
+        _clearCaptured();
+        final sides = _parts.keys.toList()
+          ..sort((a, b) => (_parts[a]!['capturedAt'] as String)
+              .compareTo(_parts[b]!['capturedAt']));
+        for (final side in sides) {
+          final part = _parts.remove(side)!;
+          _parts[side] = part;
+          _applyPart(side, part);
+        }
+        storageMessage.value =
+            'Draft restored. Review the captured fingers before submitting.';
+        await _matchPart(sides.last);
+        // Bring the phone folder up to date if the app closed in between.
+        await _autoSaveToPhone();
+      } else {
+        storageMessage.value = isManualVerification.value
+            ? 'Manual verification draft restored. Review before submitting.'
+            : 'Each finger is saved on this device.';
+      }
+      ready.value = true;
+    } catch (_) {
+      storageMessage.value =
+          'Cannot read the local draft. Check storage and reopen this candidate.';
     }
   }
 
   Future<void> loadDetail(String candidateId) async {
-    // Check if VerifierCandidatesController already has this candidate in memory
-    if (candidate.value == null && Get.isRegistered<VerifierCandidatesController>()) {
-      final candidatesList = Get.find<VerifierCandidatesController>().candidates;
-      final local = candidatesList.firstWhereOrNull(
-        (c) => c.id == candidateId || c.rollNo == candidateId,
-      );
-      if (local != null) {
-        setCandidate(local);
-      }
-    }
-
+    if (isDetailLoading.value || isClosed) return;
+    isDetailLoading.value = true;
+    detailErrorMessage.value = null;
     try {
-      isDetailLoading.value = true;
-      detailErrorMessage.value = null;
-      final res =
-          await VerifierApiService.to.get(VerifierApiService.urlCandidateDetail(candidateId));
-      if (res.statusCode == 200) {
-        final body = jsonDecode(res.body);
-        final data = body is Map ? body['data'] : body;
-        if (data is Map<String, dynamic>) {
-          final loadedCand = Candidate.fromJson(data);
-          if (lastScannedTemplate.value == null && !biometricMatch.value) {
-            setCandidate(loadedCand);
-          } else {
-            candidate.value = loadedCand;
-          }
-          _extractBiometricDataFromMap(data);
-        } else if (candidate.value == null) {
-          detailErrorMessage.value = 'Unexpected candidate detail response';
-        }
-      } else {
-        if (candidate.value == null) {
-          detailErrorMessage.value =
-              'Candidate detail failed (${res.statusCode})';
-        }
+      final local = candidate.value;
+      if (local != null && _folder == null) await _openDraft(local);
+      if (isClosed) return;
+      if (local != null) {
+        await _saveReference();
+        if (local.biometric.biometricJsonUrl.isNotEmpty)
+          _fetchBiometricJson(local);
       }
-    } catch (e) {
-      if (candidate.value == null) {
-        detailErrorMessage.value =
-            'Network issue: Candidate details could not be loaded.';
+      final res = await VerifierApiService.to
+          .get(VerifierApiService.urlCandidateDetail(candidateId));
+      if (isClosed || res.statusCode != 200) return;
+      final body = jsonDecode(res.body);
+      final data = body is Map ? body['data'] ?? body : body;
+      if (data is! Json) return;
+      final loaded = Candidate.fromJson(data);
+      if (loaded.id != candidateId ||
+          !CaptureScope.verifier().accepts(data) ||
+          (local != null &&
+              loaded.rollNo.isNotEmpty &&
+              loaded.rollNo != local.rollNo)) {
+        ready.value = false;
+        storageMessage.value =
+            'Candidate details changed. Refresh the list before scanning.';
+        return;
       }
+      if (local == null) {
+        setCandidate(loaded);
+        await _openDraft(loaded);
+      } else if (_parts.isEmpty &&
+          !anyScanInProgress &&
+          !isLoading &&
+          !isManualVerification.value) {
+        candidate.value = loaded;
+        _extractTemplatesFromBiometric(loaded.biometric);
+      }
+      _extractBiometricDataFromMap(data);
+      await _saveReference();
+      if (loaded.biometric.biometricJsonUrl !=
+          local?.biometric.biometricJsonUrl) {
+        await _fetchBiometricJson(loaded);
+      }
+      if (!busy && _parts.isNotEmpty && matchState.value == 'no_template') {
+        await _matchPart(_parts.keys.last);
+      }
+    } catch (_) {
+      // A network failure must not discard the local draft.
     } finally {
+      if (candidate.value == null)
+        detailErrorMessage.value =
+            'Candidate unavailable. Refresh the assigned list.';
       isDetailLoading.value = false;
     }
   }
 
+  void _clearCaptured() {
+    capturedLeftQuality.value = capturedRightQuality.value = null;
+    capturedLeftImage.value = capturedRightImage.value = null;
+    capturedLeftImageUrl.value = capturedRightImageUrl.value = null;
+  }
+
+  void _applyPart(String side, Json part) {
+    final left = side == 'left';
+    (left ? capturedLeftQuality : capturedRightQuality).value = part['quality'];
+    (left ? capturedLeftImage : capturedRightImage).value =
+        base64Decode(part['image']);
+    capturedDevice.value = part['serialNumber'] ?? capturedDevice.value;
+    lastScannedTemplate.value = base64Decode(part['template']);
+  }
+
+  Future<void> _matchPart(String side) async {
+    final part = _parts[side]!;
+    biometricMatch.value = false;
+    matchScore.value = null;
+    verificationStatus.value =
+        isManualVerification.value ? 'verified' : 'pending';
+    lastScannedTemplate.value = base64Decode(part['template']);
+    await matchCapturedFinger(lastScannedTemplate.value!,
+        side: side,
+        isoTemplate: part['iso'] == null ? null : base64Decode(part['iso']));
+  }
+
   Future<void> scanFinger({required String side}) async {
-    if (anyScanInProgress) return;
+    if (busy || _folder == null || _scope?.key != CaptureScope.verifier().key)
+      return;
     scanningSide.value = side;
     matchState.value = 'waiting';
-    matchMessage.value =
-        "Scanner LED is active. Please place your $side finger firmly on the sensor glass...";
-    final ok = await _device.scanFingerPrint(scanType: side, showToasts: false);
-    scanningSide.value = null;
-    if (ok) {
-      final q = _device.qualityScore;
-      if (side == 'left') {
-        capturedLeftQuality.value = q;
-        capturedLeftImage.value = _device.leftFingerprintImage;
-        capturedLeftImageUrl.value = null;
-      } else {
-        capturedRightQuality.value = q;
-        capturedRightImage.value = _device.rightFingerprintImage;
-        capturedRightImageUrl.value = null;
-      }
-      capturedDevice.value = _device.serialNumber ?? capturedDevice.value;
-
-      // AUTOMATIC BIOMETRIC MATCHING WITH ENROLLED BIOMETRIC DATA
-      final scannedTemplate = _device.fingerprintTemplate;
-      final scannedIsoTemplate = _device.fingerprintIsoTemplate;
-      if (scannedTemplate != null && scannedTemplate.isNotEmpty) {
-        lastScannedTemplate.value = scannedTemplate;
-        await matchCapturedFinger(scannedTemplate,
-            side: side, isoTemplate: scannedIsoTemplate);
-      }
-    } else {
-      if (matchState.value == 'waiting') {
+    matchMessage.value = 'Place the $side thumb firmly on the sensor…';
+    try {
+      final ok =
+          await _device.scanFingerPrint(scanType: side, showToasts: false);
+      if (!ok) {
         matchState.value = 'error';
-        matchMessage.value = _device.lastScanError ??
-            "Capture timed out or failed. Place finger firmly on sensor glass and try again.";
+        matchMessage.value =
+            _device.lastScanError ?? 'Scan unsuccessful. Try again.';
+        return;
       }
+      final part = _device.capturedPart(side);
+      await _folder!.savePart(side, part);
+      if (isClosed) return;
+      if (_parts.isEmpty) _clearCaptured();
+      _parts.remove(side);
+      _parts[side] = part;
+      _applyPart(side, part);
+      storageMessage.value = '${_parts.length} of 2 fingers saved on device.';
+      scanningSide.value = null;
+      await _matchPart(side);
+      await _autoSaveToPhone();
+    } catch (_) {
+      matchState.value = 'error';
+      matchMessage.value =
+          'Could not save the new scan. Check free space and try again.';
+    } finally {
+      scanningSide.value = null;
     }
   }
 
@@ -705,7 +933,8 @@ class VerifierCandidateDetailController extends BaseController {
       if (enrolledLeftTemplate.value == null &&
           enrolledRightTemplate.value == null &&
           candidate.value != null) {
-        await _fetchBiometricJson(candidate.value!);
+        if (await VerifierSyncService.to.isOnline())
+          await _fetchBiometricJson(candidate.value!);
       }
 
       // 1. Strict side-to-side match: left scan → enrolled LEFT only, right scan → enrolled RIGHT only
@@ -816,10 +1045,8 @@ class VerifierCandidateDetailController extends BaseController {
     if (matchScore.value != null) {
       score = matchScore.value!.toDouble();
     } else {
-      final q = [
-        capturedLeftQuality.value,
-        capturedRightQuality.value
-      ].whereType<int>();
+      final q = [capturedLeftQuality.value, capturedRightQuality.value]
+          .whereType<int>();
       score = q.isEmpty ? 0 : q.reduce((a, b) => a + b) / q.length;
     }
 
@@ -854,7 +1081,8 @@ class VerifierCandidateDetailController extends BaseController {
       'manualVerification': isManual,
       'biometricScore': score,
       'biometricResult': result,
-      'leftThumb': freshOrStored(capturedLeftImage.value, c.biometric.leftThumb),
+      'leftThumb':
+          freshOrStored(capturedLeftImage.value, c.biometric.leftThumb),
       'rightThumb':
           freshOrStored(capturedRightImage.value, c.biometric.rightThumb),
       'livePhoto': livePhoto,
@@ -865,15 +1093,25 @@ class VerifierCandidateDetailController extends BaseController {
         'isManual': isManual,
       },
       'capturedDevice': 'ANDROID-DEVICE',
-      'deviceId': _device.serialNumber ?? '',
+      'deviceId': _parts.isEmpty ? '' : capturedDevice.value,
       'remarks': finalRemarks,
     };
   }
 
   Future<void> submitVerification() async {
+    if (busy || _folder == null || _scope?.key != CaptureScope.verifier().key)
+      return;
     final c = candidate.value;
     if (c == null) {
       showError('Candidate not loaded');
+      return;
+    }
+
+    // Both LEFT and RIGHT biometric finger captures are required in Biometric Mode
+    if (!isManualVerification.value && !areBothFingersCaptured) {
+      showError(
+        "Both fingers capture required. Please capture $missingFingersLabel before submitting, or turn ON Manual Verification.",
+      );
       return;
     }
 
@@ -895,46 +1133,42 @@ class VerifierCandidateDetailController extends BaseController {
         return;
       }
     }
-    final payload = buildPayload();
-    final online = await VerifierSyncService.to.isOnline();
-
+    showLoading(withDialog: false);
     try {
-      showLoading(withDialog: false);
-      if (online) {
-        final res =
-            await VerifierApiService.to.post(VerifierApiService.urlVerify(c.id), payload);
-        hideLoading();
-        if (res.statusCode == 200 || res.statusCode == 201) {
-          _markLocalVerified(c);
-          _autoBackWithFeedback(
-            "Verified",
-            "Candidate ${c.rollNo} submitted successfully",
-          );
-          return;
-        }
-        // Non-200 online: keep as queued so it is retried via bulk sync.
-        await _queue(payload, c);
+      _manualTimer?.cancel();
+      await _manualSaves;
+      final payload = buildPayload();
+      final record = PendingVerification(
+        clientSyncId: payload['clientSyncId'],
+        candidateId: c.id,
+        rollNo: c.rollNo,
+        candidateName: c.name,
+        verificationStatus: payload['verificationStatus'],
+        payload: {...payload, 'candidateId': c.id},
+        createdAt: DateTime.now().toUtc().toIso8601String(),
+      );
+      await _folder!.submit(record.toJson());
+      ready.value = false;
+      storageMessage.value =
+          'Saved on device. Waiting for server confirmation.';
+      _markLocalVerified(c);
+      await _autoSaveToPhone();
+      final sent = await VerifierSyncService.to
+          .sendQueued(record)
+          .timeout(const Duration(seconds: 5), onTimeout: () => false);
+      if (!isClosed) {
         _autoBackWithFeedback(
-          "Saved Offline",
-          "Server responded ${res.statusCode}. Queued for sync.",
-        );
-        return;
+            sent ? 'Submitted' : 'Saved on device',
+            sent
+                ? 'Candidate ${c.rollNo} submitted successfully.'
+                : 'Verification queued for sync.');
       }
-      // Offline path
+    } catch (_) {
+      showError(ready.value
+          ? 'Submission was not saved. Check storage and retry.'
+          : 'Saved on device. Retry from the sync queue.');
+    } finally {
       hideLoading();
-      await _queue(payload, c);
-      _autoBackWithFeedback(
-        "Saved Offline",
-        "No internet. Verification queued for later sync.",
-      );
-    } catch (e) {
-      hideLoading();
-      await _queue(payload, c);
-      _autoBackWithFeedback(
-        "Saved Offline",
-        "Network issue — queued for sync: $e",
-        isError: true,
-      );
     }
   }
 
@@ -964,21 +1198,6 @@ class VerifierCandidateDetailController extends BaseController {
     });
   }
 
-  Future<void> _queue(Map<String, dynamic> payload, Candidate c) async {
-    final record = PendingVerification(
-      clientSyncId: payload['clientSyncId'],
-      candidateId: c.id,
-      rollNo: c.rollNo,
-      candidateName: c.name,
-      verificationStatus: payload['verificationStatus'],
-      // Candidate ID is required for identification during bulk sync
-      payload: {...payload, 'candidateId': c.id},
-      createdAt: DateTime.now().toIso8601String(),
-    );
-    await VerifierSyncService.to.enqueue(record);
-    _markLocalVerified(c);
-  }
-
   void _markLocalVerified(Candidate c) {
     String b64(Uint8List? bytes) =>
         bytes == null || bytes.isEmpty ? '' : base64Encode(bytes);
@@ -995,6 +1214,8 @@ class VerifierCandidateDetailController extends BaseController {
       rollNo: c.rollNo,
       studentId: c.studentId,
       applicationId: c.applicationId,
+      registrationNo: c.registrationNo,
+      barcode: c.barcode,
       name: c.name,
       fatherName: c.fatherName,
       motherName: c.motherName,
@@ -1010,7 +1231,8 @@ class VerifierCandidateDetailController extends BaseController {
       lastVerifiedAt: DateTime.now().toIso8601String(),
       biometricObj: c.biometric,
       verificationBiometric: CandidateBiometric(
-        leftThumb: freshOrStored(capturedLeftImage.value, c.biometric.leftThumb),
+        leftThumb:
+            freshOrStored(capturedLeftImage.value, c.biometric.leftThumb),
         rightThumb:
             freshOrStored(capturedRightImage.value, c.biometric.rightThumb),
         leftQuality: capturedLeftQuality.value,
@@ -1018,6 +1240,7 @@ class VerifierCandidateDetailController extends BaseController {
         status: verificationStatus.value,
       ),
     );
+
     candidate.value = updated;
     if (Get.isRegistered<VerifierCandidatesController>()) {
       final ctl = Get.find<VerifierCandidatesController>();
@@ -1031,6 +1254,8 @@ class VerifierCandidateDetailController extends BaseController {
 
   @override
   void onClose() {
+    // Leaving right after typing must not drop the last remark.
+    if (_manualTimer?.isActive ?? false) _saveManualDraft();
     remarksCtl.dispose();
     capturedLeftImage.value = null;
     capturedRightImage.value = null;
@@ -1040,7 +1265,3 @@ class VerifierCandidateDetailController extends BaseController {
     super.onClose();
   }
 }
- // showSuccess(
-        //   "Biometric Match: VERIFIED",
-        //   "$thumbName matched $matchDescription! Status auto-set to VERIFIED.",
-        // );

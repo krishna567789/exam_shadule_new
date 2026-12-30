@@ -29,16 +29,15 @@ class VerifierApiService extends GetxService {
   // --- Verification / sync ---
   static const String urlSync = "$apiPrefix/mobile/sync";
   static String urlVerify(String candidateId) =>
-      "$urlCandidates/$candidateId/verify";
+      "$urlCandidates/${Uri.encodeComponent(candidateId)}/verify";
 
   static String urlCandidateDetail(String candidateId) =>
-      "$urlCandidates/$candidateId";
+      "$urlCandidates/${Uri.encodeComponent(candidateId)}";
 
   Map<String, String> get _headers {
     String? token;
     try {
       token = VerifierStorageService.to.getToken();
-      print('TOKEN:  ${token}');
     } catch (_) {
       // VerifierStorageService not registered yet
     }
@@ -62,7 +61,7 @@ class VerifierApiService extends GetxService {
       uri = uri
           .replace(queryParameters: {...uri.queryParameters, ...queryParams});
     }
-    print("API GET REQUEST: $uri");
+
     return await http
         .get(uri, headers: _headers)
         .timeout(const Duration(seconds: 40));
@@ -70,8 +69,6 @@ class VerifierApiService extends GetxService {
 
   Future<http.Response> post(String url, dynamic body) async {
     final uri = Uri.parse(url);
-    print("API POST REQUEST: $uri");
-    print("API BODY: ${json.encode(body)}");
     return await http
         .post(uri, headers: _headers, body: json.encode(body))
         .timeout(const Duration(seconds: 40));

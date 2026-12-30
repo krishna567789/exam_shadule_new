@@ -6,6 +6,7 @@ import '../controller/session_controller.dart';
 import '../services/sync_service.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/custom_text.dart';
+import '../../widgets/main_storage_prompt.dart';
 import 'candidates_screen.dart';
 import 'pending_sync_screen.dart';
 
@@ -24,6 +25,8 @@ class _DashboardScreenState extends State<VerifierDashboardScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _c.refreshAll();
+      VerifierSyncService.to.refreshSession();
+      if (mounted) offerMainStorage(context);
     });
   }
 
@@ -93,15 +96,25 @@ class _DashboardScreenState extends State<VerifierDashboardScreen> {
                   );
                 }),
                 const SizedBox(height: 12),
+                _secondaryAction(
+                  title: 'Scan barcode',
+                  subtitle: 'Find a candidate by admit card barcode',
+                  color: AppTheme.primaryNeon,
+                  badgeText: null,
+                  icon: Icons.barcode_reader,
+                  onTap: () => scanVerifierCard(context),
+                ),
+                const SizedBox(height: 12),
                 Obx(() {
-                  final n = VerifierSyncService.to.pending.length;
+                  final sync = VerifierSyncService.to;
+                  final n = sync.pending.length;
                   return _secondaryAction(
                     title: 'Offline Sync Queue',
-                    subtitle: n > 0
+                    subtitle: sync.queueError.value ? 'Check storage. Some records are unreadable.' : sync.isSyncing.value ? 'Checking saved records…' : n > 0
                         ? '$n verification(s) waiting to sync'
                         : 'All records synced',
                     badgeText: n > 0 ? '$n' : null,
-                    color: n > 0 ? Colors.amber : AppTheme.successGreen,
+                    color: n > 0 || sync.queueError.value ? Colors.amber : AppTheme.successGreen,
                     onTap: () => Get.to(() => const PendingSyncScreen()),
                   );
                 }),
@@ -430,6 +443,7 @@ class _DashboardScreenState extends State<VerifierDashboardScreen> {
     required String title,
     required String subtitle,
     required String? badgeText,
+    IconData icon = Icons.sync_rounded,
     required Color color,
     required VoidCallback onTap,
   }) {
@@ -454,7 +468,7 @@ class _DashboardScreenState extends State<VerifierDashboardScreen> {
                   color: color.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(Icons.sync_rounded, color: color),
+                child: Icon(icon, color: color),
               ),
               const SizedBox(width: 14),
               Expanded(

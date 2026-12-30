@@ -67,7 +67,7 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>This app requires camera access to capture candidate photos for biometric verification.</string>
+	<string>This app requires camera access to scan admit card barcodes and capture candidate photos for biometric verification.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>This app requires photo library access to select candidate photos.</string>
 	<key>NSFaceIDUsageDescription</key>

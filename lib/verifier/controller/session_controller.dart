@@ -22,6 +22,8 @@ class VerifierSessionController extends BaseController {
   String get verifierId =>
       _session.value?.verifierId ?? VerifierStorageService.to.getVerifierId() ?? '';
 
+  void resetSession() => _session.value = null;
+
   void cacheFromSession(VerifierSession s) {
     _session.value = s;
     persist(s);
@@ -30,7 +32,9 @@ class VerifierSessionController extends BaseController {
   /// Loads /mobile/me. Returns the parsed session, or null on failure.
   Future<VerifierSession?> loadMe() async {
     try {
+      final token = VerifierStorageService.to.getToken();
       final res = await VerifierApiService.to.get(VerifierApiService.urlMe);
+      if (token != VerifierStorageService.to.getToken()) return null;
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body);
         if (body is Map<String, dynamic>) {

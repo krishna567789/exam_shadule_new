@@ -159,7 +159,7 @@ class SocketService extends GetxService {
       for (int i = 0; i < box.length; i++) {
         var item = Map<String, dynamic>.from(box.getAt(i) as Map);
         final id = (item['id'] ?? item['_id'] ?? '').toString();
-        if (id == studentId) {
+        if (id == studentId && item['captureId'] == null) {
           item['syncStatus'] = true;
           item['syncFailed'] = false;
           await box.putAt(i, item);

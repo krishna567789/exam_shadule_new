@@ -5,6 +5,16 @@ import '../models/candidate.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/custom_text.dart';
 import 'candidate_detail_screen.dart';
+import '../../screens/admit_card_scanner.dart';
+import '../../services/capture_store.dart';
+
+Future<void> scanVerifierCard(BuildContext context) async {
+  final scope = CaptureScope.verifier();
+  final ctl = Get.find<VerifierCandidatesController>();
+  final candidate = await scanAdmitCard<Candidate>(context,ctl.resolveCard);
+  if (candidate == null || !context.mounted || CaptureScope.verifier().key != scope.key) return;
+  Get.to(()=>VerifierCandidateDetailScreen(candidateId:candidate.id,candidate:candidate));
+}
 
 class VerifierCandidatesScreen extends StatefulWidget {
   const VerifierCandidatesScreen({super.key});
@@ -29,6 +39,10 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
       appBar: AppBar(
         backgroundColor: AppTheme.backgroundDark,
         foregroundColor: AppTheme.textLight,
+        actions:[IconButton(
+          tooltip:'Scan barcode', icon:const Icon(Icons.barcode_reader,color:AppTheme.primaryNeon),
+          onPressed:()=>scanVerifierCard(context),
+        )],
         title: CustomText.heading('CANDIDATES',
             fontSize: 16, letterSpacing: 1.5, color: AppTheme.textLight),
       ),
@@ -48,7 +62,7 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
                     onSubmitted: _c.onSearchChanged,
                     decoration: InputDecoration(
                       isDense: true,
-                      hintText: 'Search by roll number or name',
+                      hintText: 'Name, roll or registration no.',
                       hintStyle: const TextStyle(color: AppTheme.textMuted),
                       prefixIcon: const Icon(Icons.search, color: AppTheme.textMuted),
                       suffixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
@@ -77,10 +91,11 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
               ],
             ),
           ),
+          Obx(()=>_c.usingCache.value ? const Text('Showing saved candidates',style:TextStyle(color:Colors.amber)) : const SizedBox.shrink()),
           _filterBar(),
           Expanded(
             child: Obx(() {
-              if (_c.isLoading) {
+              if (_c.isLoading && _c.candidates.isEmpty) {
                 return const Center(
                     child: CircularProgressIndicator(color: AppTheme.primaryNeon));
               }
@@ -175,7 +190,7 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
                     CustomText.mono('ROLE NO: ${c.rollNo}',
                         fontSize: 12, color: AppTheme.primaryNeon),
                     if (c.applicationId.isNotEmpty)
-                      CustomText.regular('App ID ${c.applicationId}',
+                      CustomText.regular('Reg. No.: ${c.applicationId}',
                           fontSize: 11, color: AppTheme.textMuted),
                   ],
                 ),

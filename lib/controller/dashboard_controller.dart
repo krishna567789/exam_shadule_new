@@ -1,10 +1,12 @@
 import 'dart:convert';
 import 'package:exam_shadule_new/services/storage_service.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../services/capture_store.dart';
+import '../services/phone_copy.dart';
+import '../services/sync_ack.dart';
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import '../models/operator_profile_model.dart';
@@ -46,6 +48,8 @@ class DashboardController extends GetxController {
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   bool _isBackgroundSyncRunning = false;
+  bool _runAgain = false;
+  Timer? _retry;
 
   @override
   void onInit() {
@@ -53,24 +57,22 @@ class DashboardController extends GetxController {
     getStoredData();
     fetchOperatorProfile();
     _initConnectivityListener();
+    backgroundSync();
+    _retry =
+        Timer.periodic(const Duration(minutes: 2), (_) => backgroundSync());
   }
 
   void _initConnectivityListener() {
     _connectivitySubscription = Connectivity()
         .onConnectivityChanged
         .listen((List<ConnectivityResult> results) {
-      if (results.contains(ConnectivityResult.mobile) ||
-          results.contains(ConnectivityResult.wifi)) {
-        if (!_isBackgroundSyncRunning) {
-          print("Internet restored. Auto-syncing pending data...");
-          backgroundSync();
-        }
-      }
+      if (results.any((r) => r != ConnectivityResult.none)) backgroundSync();
     });
   }
 
   @override
   void onClose() {
+    _retry?.cancel();
     _connectivitySubscription?.cancel();
     super.onClose();
   }
@@ -78,12 +80,17 @@ class DashboardController extends GetxController {
   String _cleanShiftName(dynamic rawVal) {
     if (rawVal == null) return '';
     if (rawVal is Map) {
-      var sVal = rawVal['shift'] ?? rawVal['shiftCode'] ?? rawVal['shiftName'] ?? rawVal['name'] ?? rawVal['code'];
+      var sVal = rawVal['shift'] ??
+          rawVal['shiftCode'] ??
+          rawVal['shiftName'] ??
+          rawVal['name'] ??
+          rawVal['code'];
       if (sVal != null) return sVal.toString().trim();
     }
     String str = rawVal.toString().trim();
     if (str.startsWith('{') && str.contains('shift')) {
-      final match = RegExp(r'(?:shiftCode|shiftName|shift):\s*([^,}]+)').firstMatch(str);
+      final match =
+          RegExp(r'(?:shiftCode|shiftName|shift):\s*([^,}]+)').firstMatch(str);
       if (match != null) {
         return match.group(1)?.trim() ?? '';
       }
@@ -114,18 +121,19 @@ class DashboardController extends GetxController {
   }
 
   void getStoredData() {
-    operatorName.value =
-        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorName), 'N/A');
-    operatorPhone.value =
-        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorPhone), 'N/A');
-    operatorEmail.value =
-        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorEmail), 'N/A');
-    operatorCityState.value =
-        _storedOrFallback(StorageService.to.getString(StorageService.keyOperatorCityState), 'N/A');
-    fatherName.value =
-        _storedOrFallback(StorageService.to.getString(StorageService.keyFatherName), 'N/A');
-    operatorId.value =
-        _storedOrFallback(StorageService.to.getString(StorageService.keyLoginOperatorId), 'N/A');
+    operatorName.value = _storedOrFallback(
+        StorageService.to.getString(StorageService.keyOperatorName), 'N/A');
+    operatorPhone.value = _storedOrFallback(
+        StorageService.to.getString(StorageService.keyOperatorPhone), 'N/A');
+    operatorEmail.value = _storedOrFallback(
+        StorageService.to.getString(StorageService.keyOperatorEmail), 'N/A');
+    operatorCityState.value = _storedOrFallback(
+        StorageService.to.getString(StorageService.keyOperatorCityState),
+        'N/A');
+    fatherName.value = _storedOrFallback(
+        StorageService.to.getString(StorageService.keyFatherName), 'N/A');
+    operatorId.value = _storedOrFallback(
+        StorageService.to.getString(StorageService.keyLoginOperatorId), 'N/A');
 
     String? code = StorageService.to.getString(StorageService.keyCenterCode);
     centerCode.value = (code != null &&
@@ -154,9 +162,12 @@ class DashboardController extends GetxController {
       examName.value = '';
     }
 
-    String sName = _cleanShiftName(StorageService.to.getString(StorageService.keyShift) ?? '');
-    String sStartTime = StorageService.to.getString(StorageService.keyShiftStartTime) ?? '';
-    String sEndTime = StorageService.to.getString(StorageService.keyShiftEndTime) ?? '';
+    String sName = _cleanShiftName(
+        StorageService.to.getString(StorageService.keyShift) ?? '');
+    String sStartTime =
+        StorageService.to.getString(StorageService.keyShiftStartTime) ?? '';
+    String sEndTime =
+        StorageService.to.getString(StorageService.keyShiftEndTime) ?? '';
 
     if (sName.isNotEmpty) {
       StorageService.to.setString(StorageService.keyShift, sName);
@@ -180,8 +191,10 @@ class DashboardController extends GetxController {
 
     shiftDisplay.value = formattedShift.isNotEmpty ? formattedShift : 'N/A';
 
-    operatorRole.value = _storedOrFallback(StorageService.to.getOperatorRole(), 'operator');
-    operatorAddress.value = _storedOrFallback(StorageService.to.getOperatorAddress(), 'N/A');
+    operatorRole.value =
+        _storedOrFallback(StorageService.to.getOperatorRole(), 'operator');
+    operatorAddress.value =
+        _storedOrFallback(StorageService.to.getOperatorAddress(), 'N/A');
     operatorPhoto.value = StorageService.to.getOperatorPhoto() ?? '';
     operatorAadharFront.value =
         StorageService.to.getOperatorAadharFront() ?? '';
@@ -206,8 +219,6 @@ class DashboardController extends GetxController {
       isProfileLoading.value = true;
       print("--- FETCHING OPERATOR PROFILE (MY-PROFILE) ---");
       final response = await ApiService.to.getMyProfile();
-      print(
-          "Operator Profile Response (${response.statusCode}): ${response.body}");
 
       if (response.statusCode == 200) {
         var responseData = json.decode(response.body);
@@ -219,9 +230,12 @@ class DashboardController extends GetxController {
               StorageService.keyIsProfileCompleted, res.profileCompleted);
 
           if (profile.name.isNotEmpty) operatorName.value = profile.name;
-          if (profile.fatherName.isNotEmpty) fatherName.value = profile.fatherName;
-          if (profile.mobileNumber.isNotEmpty) operatorPhone.value = profile.mobileNumber;
-          if (profile.email.isNotEmpty && profile.email.toLowerCase() != 'null') {
+          if (profile.fatherName.isNotEmpty)
+            fatherName.value = profile.fatherName;
+          if (profile.mobileNumber.isNotEmpty)
+            operatorPhone.value = profile.mobileNumber;
+          if (profile.email.isNotEmpty &&
+              profile.email.toLowerCase() != 'null') {
             operatorEmail.value = profile.email;
           } else {
             operatorEmail.value = _storedOrFallback(
@@ -229,18 +243,23 @@ class DashboardController extends GetxController {
               'N/A',
             );
           }
-          if (profile.address.isNotEmpty) operatorAddress.value = profile.address;
+          if (profile.address.isNotEmpty)
+            operatorAddress.value = profile.address;
           if (profile.city.isNotEmpty || profile.state.isNotEmpty) {
-            operatorCityState.value = "${profile.city}, ${profile.state}".trim();
+            operatorCityState.value =
+                "${profile.city}, ${profile.state}".trim();
           }
           operatorRole.value = _storedOrFallback(
             profile.role,
             _storedOrFallback(StorageService.to.getOperatorRole(), 'operator'),
           );
-          if (profile.operatorId.isNotEmpty) operatorId.value = profile.operatorId;
+          if (profile.operatorId.isNotEmpty)
+            operatorId.value = profile.operatorId;
           if (profile.photo.isNotEmpty) operatorPhoto.value = profile.photo;
-          if (profile.aadharFront.isNotEmpty) operatorAadharFront.value = profile.aadharFront;
-          if (profile.aadharBack.isNotEmpty) operatorAadharBack.value = profile.aadharBack;
+          if (profile.aadharFront.isNotEmpty)
+            operatorAadharFront.value = profile.aadharFront;
+          if (profile.aadharBack.isNotEmpty)
+            operatorAadharBack.value = profile.aadharBack;
         }
       }
     } catch (e) {
@@ -256,14 +275,6 @@ class DashboardController extends GetxController {
     localPresent.value =
         box.values.where((s) => (s as Map)['attendanceStatus'] == true).length;
     localAbsent.value = localTotal.value - localPresent.value;
-  }
-
-  String _formatBase64Size(String base64String) {
-    if (base64String.isEmpty) return "0 KB";
-    // Rough calculation: base64 is 4/3 the size of original data
-    double sizeInBytes = base64String.length * (3 / 4);
-    double sizeInKb = sizeInBytes / 1024;
-    return "${sizeInKb.toStringAsFixed(2)} KB";
   }
 
   String _cleanBase64(dynamic raw) {
@@ -293,7 +304,6 @@ class DashboardController extends GetxController {
 
       String rightTemplate =
           _cleanBase64(existing['Right_TemplateBase64'] ?? "");
-      if (rightTemplate.isEmpty) rightTemplate = template;
 
       String wsqImg = leftBase64.isNotEmpty
           ? leftBase64
@@ -348,7 +358,7 @@ class DashboardController extends GetxController {
       "Left_BMPBase64": leftBase64,
       "Right_ImageQuality": 80,
       "Right_NFIQ": 2,
-      "Right_TemplateBase64": fallbackTemplate,
+      "Right_TemplateBase64": '',
       "Right_WSQImageSize": rightBase64.length,
       "Right_WSQImage": rightBase64,
       "Right_BMPBase64": rightBase64,
@@ -361,18 +371,29 @@ class DashboardController extends GetxController {
     String rightThumb = _cleanBase64(student['rightThumbBase64']);
     String leftThumb = _cleanBase64(student['leftThumbBase64']);
     Map<String, dynamic> bData = _buildBiometricDataMap(student);
+    // Fixed when captured. Records queued by an older version hold local time.
+    String time(String key, String other) => utcTime(
+        DateTime.tryParse(student[key]?.toString() ?? '') ??
+            DateTime.tryParse(student[other]?.toString() ?? '') ??
+            DateTime.now());
 
     return {
+      // Required, 1 to 128 characters. The same on every retry of one
+      // submission, so the server can recognise a repeat.
+      "clientRecordId": student['captureId']?.toString() ??
+          '${student['id'] ?? student['_id']}_${student['attendanceTime'] ?? ''}',
+
       // Exact API structure requested by USER:
       "studentId": student['id'] ?? student['_id'] ?? "",
       "photo": livePhoto,
       "left_thumbnail": leftThumb,
       "right_thumbnail": rightThumb,
       "biometricData": bData,
-      "attendanceTime":
-          student['attendanceTime'] ?? DateTime.now().toIso8601String(),
-      "biometricTime":
-          student['biometricTime'] ?? DateTime.now().toIso8601String(),
+      "attendanceTime": time('attendanceTime', 'biometricTime'),
+      "biometricTime": time('biometricTime', 'attendanceTime'),
+      // The fingerprint scanner's serial number.
+      "capturedDevice":
+          student['capturedDevice']?.toString() ?? bData['SerialNumber'],
       "operatorId": operatorId ?? student['operatorId']?.toString() ?? "",
 
       // Legacy/Demographic details to prevent backend validation errors if any
@@ -402,213 +423,216 @@ class DashboardController extends GetxController {
     };
   }
 
-  // Ensure NotificationService is imported (wait, we need to add import at the top of the file)
-  Future<void> backgroundSync() async {
-    try {
-      var box = Hive.box('candidates_box');
-      final List allIndices = [];
-      final List<Map<String, dynamic>> presentCandidates = [];
-
-      for (int i = 0; i < box.length; i++) {
-        var item = Map<String, dynamic>.from(box.getAt(i) as Map);
-        if (item['attendanceStatus'] == true && item['syncStatus'] != true) {
-          presentCandidates.add(item);
-          allIndices.add(i);
-        }
-      }
-
-      if (presentCandidates.isEmpty) return;
-
-      SharedPreferences prefs = await SharedPreferences.getInstance();
-      String? token = prefs.getString('token');
-      String? operatorId = prefs.getString('operator_id_db') ??
-          prefs.getString('operator_id') ??
-          prefs.getString('id');
-      String? examId = prefs.getString('exam_id');
-      String? shiftId = prefs.getString('shift_id');
-      String? centerId = prefs.getString('center_id');
-
-      for (int i = 0; i < presentCandidates.length; i++) {
-        int percentage = ((i) / presentCandidates.length * 100).toInt();
-        await NotificationService()
-            .showProgressNotification(i, presentCandidates.length, percentage);
-
-        var student = presentCandidates[i];
-        int hiveIndex = allIndices[i];
-
-        Map<String, dynamic> studentReport = _buildStudentSyncReport(
-          student,
-          operatorId: operatorId,
-          examId: examId,
-          shiftId: shiftId,
-          centerId: centerId,
-        );
-
-        Map<String, dynamic> payload = {
-          "attendance_data": [studentReport]
-        };
-
-        try {
-          final response = await http.post(
-            Uri.parse('https://bio.ubroapi.space/api/attendance-reports/bulk'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: json.encode(payload),
-          );
-
-          if (response.statusCode == 200 || response.statusCode == 201) {
-            student['syncStatus'] = true;
-            student['syncFailed'] = false;
-            await box.putAt(hiveIndex, student);
-            print("🟢 Background sync success for ${student['name']}");
-          } else {
-            student['syncFailed'] = true;
-            await box.putAt(hiveIndex, student);
-            print(
-                "🔴 Background sync failed for ${student['name']}: ${response.statusCode} - ${response.body}");
-          }
-        } catch (e) {
-          student['syncFailed'] = true;
-          await box.putAt(hiveIndex, student);
-          print("🔴 Background sync exception for ${student['name']}: $e");
-        }
-      }
-
-      await NotificationService().showSuccessNotification();
-    } catch (e) {
-      print("Background sync failed: $e");
-    }
+  /// The exact body of the bulk attendance request, for upload and phone copy.
+  Json uploadBody(Json student) {
+    final session = StorageService.to;
+    // Login is a registrar account. The server rejects a record whose operator
+    // is not that account, and the profile document has a different ID.
+    final account = [
+      session.getString(StorageService.keyRegistrarId),
+      session.getString(StorageService.keyOperatorIdDb),
+      session.getLoginOperatorId(),
+    ].firstWhereOrNull((id) => id?.trim().isNotEmpty == true);
+    return {
+      'attendance_data': [
+        _buildStudentSyncReport(student,
+            operatorId: account,
+            examId: session.getString('exam_id'),
+            shiftId: session.getString('shift_id'),
+            centerId: session.getString('center_id'))
+      ]
+    };
   }
 
-  Future<void> syncAndUploadData() async {
+  Future<void> backgroundSync() => _sync(manual: false);
+  Future<void> syncAndUploadData() => _sync(manual: true);
+
+  Future<void> _sync({required bool manual}) async {
+    if (_isBackgroundSyncRunning) {
+      _runAgain = true;
+      return;
+    }
+    final session = StorageService.to;
+    final scope = CaptureScope.operator();
+    final token = session.getToken();
+    if (!session.isLoggedIn() || !scope.valid || token == null || token.isEmpty)
+      return;
+    bool active() =>
+        !isClosed &&
+        session.isLoggedIn() &&
+        session.getToken() == token &&
+        CaptureScope.operator().key == scope.key;
+    _isBackgroundSyncRunning = true;
+    isLoading.value = manual;
+    int success = 0, failed = 0, already = 0;
+    String reason = '';
     try {
-      isLoading.value = true;
-      var box = Hive.box('candidates_box');
-
-      // Get candidates marked present but not synced
-      final List allIndices = [];
-      final List<Map<String, dynamic>> presentCandidates = [];
-
+      final box = Hive.box('candidates_box');
+      final store = await CaptureStore.instance;
+      final work = <String>{};
+      String idOf(Map row) => (row['id'] ?? row['_id'] ?? '').toString();
+      // Legacy Hive-only records stay retryable during an upgrade.
       for (int i = 0; i < box.length; i++) {
-        var item = Map<String, dynamic>.from(box.getAt(i) as Map);
-        if (item['attendanceStatus'] == true && item['syncStatus'] != true) {
-          presentCandidates.add(item);
-          allIndices.add(i);
+        final row = box.getAt(i) as Map;
+        if (row['attendanceStatus'] != true ||
+            row['syncStatus'] == true ||
+            !scope.accepts(row) ||
+            idOf(row).isEmpty) continue;
+        if (row['captureId'] == null && !hasLocalCapture(row)) {
+          // Came from the server's list. Clear a wrong failed mark.
+          await box.putAt(i,
+              Json.from(row)..addAll({'syncStatus': true, 'syncFailed': false}));
+        } else if (isUnsentLegacyRecord(row) ||
+            (row['captureBackup'] != null &&
+                row['captureScope'] == scope.key)) {
+          work.add(idOf(row));
         }
       }
-
-      if (presentCandidates.isEmpty) {
-        isLoading.value = false;
-        Get.snackbar("All Synced", "No pending attendance data to upload.",
-            backgroundColor: Colors.blueAccent, colorText: Colors.white);
+      final queued = await store.queued(scope).toList();
+      if (queued.isEmpty && work.isEmpty) {
+        if (manual && active())
+          Get.snackbar('All synced', 'No pending attendance.');
         return;
       }
+      final total = queued.length > work.length ? queued.length : work.length;
+      int indexFor(String id) {
+        for (int i = 0; i < box.length; i++) {
+          final item = box.getAt(i) as Map;
+          if (idOf(item) == id && scope.accepts(item)) return i;
+        }
+        return -1;
+      }
 
-      SharedPreferences prefs = await SharedPreferences.getInstance();
-      String? token = prefs.getString('token');
-      String? operatorId = prefs.getString('operator_id_db') ??
-          prefs.getString('operator_id') ??
-          prefs.getString('id');
-      String? examId = prefs.getString('exam_id');
-      String? shiftId = prefs.getString('shift_id');
-      String? centerId = prefs.getString('center_id');
-
-      int successCount = 0;
-      int failCount = 0;
-
-      print("--- STARTING SEQUENTIAL SYNC ---");
-
-      // Sync one-by-one to avoid "413 Request Entity Too Large"
-      for (int i = 0; i < presentCandidates.length; i++) {
-        var student = presentCandidates[i];
-        int hiveIndex = allIndices[i];
-
-        String livePhoto = _cleanBase64(student['livePhotoBase64']);
-        String rightThumb = _cleanBase64(student['rightThumbBase64']);
-        String leftThumb = _cleanBase64(student['leftThumbBase64']);
-
-        print(
-            "Syncing student: ${student['name']} (${i + 1}/${presentCandidates.length})");
-        print("  - Live Photo Size: ${_formatBase64Size(livePhoto)}");
-        print("  - Right Thumb Size: ${_formatBase64Size(rightThumb)}");
-        print("  - Left Thumb Size: ${_formatBase64Size(leftThumb)}");
-
-        Map<String, dynamic> studentReport = _buildStudentSyncReport(
-          student,
-          operatorId: operatorId,
-          examId: examId,
-          shiftId: shiftId,
-          centerId: centerId,
-        );
-
-        Map<String, dynamic> payload = {
-          "attendance_data": [studentReport]
-        };
-
-        print(
-            "Syncing student: ${student['name']} (${i + 1}/${presentCandidates.length})");
-
+      Future<void> send(Json student, CaptureFolder? folder) async {
+        if (!active()) return;
+        final id = idOf(student);
+        if (id.isEmpty ||
+            !scope.accepts(student) ||
+            (folder != null && student['captureScope'] != scope.key)) {
+          failed++;
+          return;
+        }
+        work.remove(id);
+        final index = indexFor(id);
+        if (folder != null &&
+            index >= 0 &&
+            (box.getAt(index) as Map)['captureId'] != student['captureId']) {
+          final summary = await folder.operatorRow(student);
+          if (active() && indexFor(id) == index)
+            await box.putAt(index, summary);
+        }
         try {
-          final response = await http.post(
-            Uri.parse('https://bio.ubroapi.space/api/attendance-reports/bulk'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: json.encode(payload),
-          );
+          final count = (success + already + failed).clamp(0, total);
+          await NotificationService().showProgressNotification(
+              count, total, (count * 100 / total).round());
+        } catch (_) {}
+        if (!active()) return;
+        final body = uploadBody(student);
+        // The phone folder is an extra copy. It must never hold up an upload.
+        Future<void> copy(CopyState state) async {
+          try {
+            await PhoneCopy.operator(scope, student, body, state: state)
+                .save(askPermission: false);
+          } catch (_) {}
+        }
 
-          if (response.statusCode == 200 || response.statusCode == 201) {
-            successCount++;
-            // Update sync status in Hive immediately
-            student['syncStatus'] = true;
-            student['syncFailed'] = false;
-            await box.putAt(hiveIndex, student);
-            print("🟢 Sync success for ${student['name']}");
-          } else {
-            failCount++;
-            student['syncFailed'] = true;
-            await box.putAt(hiveIndex, student);
-            print(
-                "🔴 Failed for ${student['name']}: ${response.statusCode} - ${response.body}");
+        await copy(CopyState.pending);
+        if (!active()) return;
+        bool accepted = false, onServer = false;
+        try {
+          final response = await http
+              .post(
+                Uri.parse('${ApiService.baseUrl}/attendance-reports/bulk'),
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': 'Bearer $token'
+                },
+                body: jsonEncode(body),
+              )
+              .timeout(const Duration(seconds: 35));
+          accepted = acceptedSubmission(response.statusCode, response.body);
+          onServer = !accepted &&
+              attendanceAlreadyRecorded(response.statusCode, response.body);
+          if (!accepted && !onServer) {
+            reason = submissionFailure(response.statusCode, response.body);
           }
-        } catch (e) {
-          failCount++;
-          student['syncFailed'] = true;
-          await box.putAt(hiveIndex, student);
-          print("🔴 Error syncing ${student['name']}: $e");
+        } on TimeoutException {
+          reason = 'Server took too long to reply';
+        } catch (_) {
+          reason = 'No connection to the server';
+        }
+        if (onServer) {
+          debugPrint('Attendance already on the server. Capture kept here.');
+        } else if (!accepted) {
+          debugPrint('Attendance not confirmed: $reason');
+        }
+        final done = accepted || onServer;
+        // An old response must never overwrite a later recapture or roster.
+        final current = active() ? indexFor(id) : -1;
+        if (current >= 0) {
+          final row = Json.from(box.getAt(current) as Map);
+          if (row['captureId'] == student['captureId'] &&
+              row['attendanceTime'] == student['attendanceTime']) {
+            row['syncStatus'] = done;
+            row['syncFailed'] = !done;
+            await box.putAt(current, row);
+            await box.flush();
+          }
+        }
+        if (done) {
+          // Mark first: acknowledging unlocks this candidate for recapture.
+          // The encrypted capture itself stays on the device.
+          await copy(accepted ? CopyState.synced : CopyState.alreadyOnServer);
+          await folder?.acknowledge();
+          accepted ? success++ : already++;
+        } else {
+          failed++;
         }
       }
 
-      print("--- SYNC COMPLETED ---");
-      print("Success: $successCount, Failed: $failCount");
-
-      if (successCount > 0) {
-        Get.snackbar(
-          "Sync Update",
-          "Successfully uploaded $successCount records.${failCount > 0 ? ' $failCount failed.' : ''}",
-          backgroundColor: Colors.greenAccent,
-          snackPosition: SnackPosition.BOTTOM,
-        );
-      } else if (failCount > 0) {
-        Get.snackbar(
-          "Sync Failed",
-          "Could not upload $failCount records. Check logs or internet connection.",
-          backgroundColor: Colors.redAccent,
-          colorText: Colors.white,
-          snackPosition: SnackPosition.BOTTOM,
-        );
+      for (final folder in queued) {
+        if (!active()) break;
+        try {
+          final submission = await folder.read('submission');
+          if (submission != null) await send(submission, folder);
+        } catch (_) {
+          failed++;
+        }
       }
-    } catch (e, stackTrace) {
-      print("--- SYNC EXCEPTION ---");
-      print("Error: $e");
-      print("StackTrace: $stackTrace");
-      Get.snackbar("Error", "An error occurred: $e",
-          backgroundColor: Colors.redAccent, colorText: Colors.white);
+      for (final id in work.toList()) {
+        if (!active()) break;
+        final i = indexFor(id);
+        if (i < 0) continue;
+        final row = Json.from(box.getAt(i) as Map);
+        if (row['syncStatus'] == true) continue;
+        try {
+          final saved = await store.operatorRecord(scope, row);
+          await send(saved, null);
+        } catch (_) {
+          failed++;
+        }
+      }
+      if (!active()) return;
+      refreshLocalStats();
+      if (manual)
+        Get.snackbar('Attendance sync', '$success uploaded · $failed pending${already == 0 ? '' : '\n$already already on the server, new capture kept on this phone only'}${reason.isEmpty ? '' : '\n$reason'}');
+      try {
+        if (failed == 0 && success > 0) {
+          await NotificationService().showSuccessNotification();
+        } else {
+          await NotificationService().cancelNotification();
+        }
+      } catch (_) {}
+    } catch (_) {
+      if (manual && active())
+        Get.snackbar('Sync incomplete', 'Check local storage and retry.');
     } finally {
+      _isBackgroundSyncRunning = false;
       isLoading.value = false;
+      if (_runAgain && active()) {
+        _runAgain = false;
+        unawaited(backgroundSync());
+      }
     }
   }
 }
