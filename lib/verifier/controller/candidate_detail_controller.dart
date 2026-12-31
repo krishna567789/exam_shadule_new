@@ -1155,13 +1155,13 @@ class VerifierCandidateDetailController extends BaseController {
       await _autoSaveToPhone();
       final sent = await VerifierSyncService.to
           .sendQueued(record)
-          .timeout(const Duration(seconds: 5), onTimeout: () => false);
+          .timeout(const Duration(seconds: 25), onTimeout: () => false);
       if (!isClosed) {
         _autoBackWithFeedback(
             sent ? 'Submitted' : 'Saved on device',
             sent
                 ? 'Candidate ${c.rollNo} submitted successfully.'
-                : 'Verification queued for sync.');
+                : 'Verification saved & auto-syncing in background.');
       }
     } catch (_) {
       showError(ready.value

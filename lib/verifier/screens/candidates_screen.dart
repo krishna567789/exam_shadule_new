@@ -195,16 +195,30 @@ class _CandidatesScreenState extends State<VerifierCandidatesScreen> {
                   ],
                 ),
               ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: color.withOpacity(0.15),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: color.withOpacity(0.6)),
-                ),
-                child: CustomText.regular(c.status.toUpperCase(),
-                    fontSize: 10, color: color, fontWeight: FontWeight.w700),
-              ),
+              Obx(() {
+                final isQueued = _c.isPendingSync(c.id);
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: color.withOpacity(0.15),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: color.withOpacity(0.6)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (isQueued)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 4),
+                          child: Icon(Icons.cloud_upload,
+                              size: 12, color: Colors.amber),
+                        ),
+                      CustomText.regular(c.status.toUpperCase(),
+                          fontSize: 10, color: color, fontWeight: FontWeight.w700),
+                    ],
+                  ),
+                );
+              }),
             ],
           ),
         ),

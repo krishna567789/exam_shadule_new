@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'package:hive_flutter/hive_flutter.dart';
 import '../services/socket_service.dart';
 import '../services/api_service.dart';
+import '../services/capture_store.dart';
 import '../services/storage_service.dart';
 import 'base_controller.dart';
 import 'dashboard_controller.dart';
@@ -86,7 +87,14 @@ class DownloadController extends BaseController {
 
   Future<void> deleteStudentDetails() async {
     var box = Hive.box('candidates_box');
-    if (_hasLegacyQueue(box)) {
+    bool hasQueued = _hasLegacyQueue(box);
+    if (!hasQueued) {
+      try {
+        hasQueued = await (await CaptureStore.instance)
+            .hasQueued(CaptureScope.operator());
+      } catch (_) {}
+    }
+    if (hasQueued) {
       showError('Sync existing attendance before removing the list.');
       return;
     }
@@ -218,7 +226,12 @@ class DownloadController extends BaseController {
 
         showSuccess("Success", "Downloaded ${box.length} candidates successfully.");
         _cacheImagesInBackground(studentList);
-        if (Get.isRegistered<DashboardController>()) Get.find<DashboardController>().backgroundSync();
+        if (!Get.isRegistered<DashboardController>()) {
+          Get.put(DashboardController());
+        }
+        final dc = Get.find<DashboardController>();
+        await dc.reconcileLocalOnly();
+        dc.backgroundSync(ignoreBackoff: true);
       } else {
         showError("Failed to download data: ${response.reasonPhrase}");
       }

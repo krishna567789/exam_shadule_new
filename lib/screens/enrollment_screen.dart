@@ -272,12 +272,19 @@ class _BiometricEnrollmentScreenState extends State<BiometricEnrollmentScreen> {
       } catch (_) {
         // Sync rebuilds the roster row from the encrypted submission.
       }
-      if (Get.isRegistered<DashboardController>()) {
-        Get.find<DashboardController>().backgroundSync();
+      if (!Get.isRegistered<DashboardController>()) {
+        Get.put(DashboardController());
       }
+      final dc = Get.find<DashboardController>();
+      dc.refreshLocalStats();
+      dc.backgroundSync(ignoreBackoff: true);
       if (!mounted) return;
       Navigator.pop(context);
-      Get.snackbar('Saved on device', 'Attendance queued for sync.',backgroundColor:Colors.green);
+      Get.snackbar(
+        'Saved on device',
+        'Attendance saved & auto-syncing in background.',
+        backgroundColor: Colors.green,
+      );
     } catch (_) {
       _notice = _pending ? 'Saved on device. Retry sync from the dashboard.'
           : 'Submission not saved. Check free space and retry. Saved captures are retained.';

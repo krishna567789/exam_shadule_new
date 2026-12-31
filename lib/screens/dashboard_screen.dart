@@ -27,6 +27,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     super.initState();
     _dashboardController.getStoredData();
     _downloadController.countAllStudents();
+    _dashboardController.backgroundSync(ignoreBackoff: true);
   }
 
   void _startSync() {
@@ -129,7 +130,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ],
       ),
       body: Obx(() {
-        _dashboardController.refreshLocalStats();
+        final isSyncingNow =
+            _dashboardController.isSyncing.value ||
+            _dashboardController.isLoading.value;
+        final pendingSync = _dashboardController.pendingSyncCount.value;
+        final synced = _dashboardController.syncedCount.value;
+        final failedSync = _dashboardController.failedSyncCount.value;
+        final recovered =
+            _dashboardController.recoveredFromStorageCount.value;
+        final lastSync = _dashboardController.lastSyncTime.value;
+        final lastError = _dashboardController.lastSyncError.value;
 
         return SingleChildScrollView(
           padding: const EdgeInsets.all(16),
@@ -211,13 +221,109 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ],
               ),
 
-              const SizedBox(height: 32),
+              const SizedBox(height: 24),
+
+              // 4. Auto-Sync Status Card
+              _buildSectionTitle("Auto-Sync Status"),
+              _buildHudCard(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          isSyncingNow
+                              ? Icons.sync
+                              : (pendingSync == 0
+                                  ? Icons.cloud_done
+                                  : (failedSync > 0
+                                      ? Icons.sync_problem
+                                      : Icons.cloud_upload)),
+                          size: 20,
+                          color: isSyncingNow
+                              ? const Color(0xFF1976D2)
+                              : (pendingSync == 0
+                                  ? const Color(0xFF10B981)
+                                  : (failedSync > 0
+                                      ? const Color(0xFFEF4444)
+                                      : Colors.amber.shade700)),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            isSyncingNow
+                                ? "Auto-syncing candidate data..."
+                                : (pendingSync == 0
+                                    ? "All attendance records synced"
+                                    : "$pendingSync pending upload${failedSync > 0 ? ' ($failedSync retrying)' : ''}"),
+                            style: GoogleFonts.outfit(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (lastSync.isNotEmpty)
+                          Text(
+                            lastSync,
+                            style: GoogleFonts.outfit(
+                              fontSize: 11,
+                              color: Colors.grey.shade600,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          "Synced: $synced",
+                          style: GoogleFonts.outfit(
+                              fontSize: 12, color: const Color(0xFF10B981)),
+                        ),
+                        Text(
+                          "Pending: $pendingSync",
+                          style: GoogleFonts.outfit(
+                              fontSize: 12, color: Colors.amber.shade800),
+                        ),
+                        if (failedSync > 0)
+                          Text(
+                            "Failed: $failedSync",
+                            style: GoogleFonts.outfit(
+                                fontSize: 12, color: const Color(0xFFEF4444)),
+                          ),
+                        if (recovered > 0)
+                          Text(
+                            "Matched storage: $recovered",
+                            style: GoogleFonts.outfit(
+                                fontSize: 12, color: const Color(0xFF1976D2)),
+                          ),
+                      ],
+                    ),
+                    if (lastError.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        lastError,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.outfit(
+                          fontSize: 11,
+                          color: const Color(0xFFEF4444),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 24),
 
               // Sync Action
               Center(
                 child: Column(
                   children: [
-                    if (_dashboardController.isLoading.value)
+                    if (isSyncingNow)
                       const Padding(
                         padding: EdgeInsets.only(bottom: 16),
                         child: CircularProgressIndicator(),
@@ -225,14 +331,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
-                        onPressed: _dashboardController.isLoading.value
-                            ? null
-                            : _startSync,
+                        onPressed: isSyncingNow ? null : _startSync,
                         icon: const Icon(Icons.sync, color: Colors.white),
                         label: Text(
-                          _dashboardController.isLoading.value
+                          isSyncingNow
                               ? "UPLOADING..."
-                              : "SYNC PENDING DATA",
+                              : (pendingSync > 0
+                                  ? "SYNC $pendingSync PENDING DATA"
+                                  : "SYNC & MATCH STORAGE"),
                           style: GoogleFonts.outfit(
                               color: Colors.white, fontWeight: FontWeight.bold),
                         ),

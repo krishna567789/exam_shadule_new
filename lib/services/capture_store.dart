@@ -208,6 +208,58 @@ class CaptureStore {
       }
     }
   }
+
+  Future<bool> hasQueued(CaptureScope scope) async {
+    if (!scope.valid) return false;
+    await for (final _ in queued(scope)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Capture / clientSync IDs already acknowledged by the server for [scope].
+  /// Reads only `submitted-*` folders so lost local list flags can be repaired
+  /// without re-uploading accepted records.
+  Future<Set<String>> submittedCaptureIds(CaptureScope scope,
+      {String? candidateId}) async {
+    final ids = <String>{};
+    if (!scope.valid) return ids;
+    final dir = _folder(scope);
+    if (!await dir.exists()) return ids;
+    if (candidateId != null && candidateId.trim().isNotEmpty) {
+      ids.addAll(await folder(scope, candidateId).submittedIds());
+      return ids;
+    }
+    await for (final sub in dir.list(followLinks: false)) {
+      if (sub is! Directory) continue;
+      final f = CaptureFolder._(this, scope.key, sub);
+      ids.addAll(await f.submittedIds());
+    }
+    return ids;
+  }
+
+  /// Imports a validated pending copy recovered from internal storage into the
+  /// encrypted atomic queue. Never overwrites an already queued capture.
+  Future<CaptureFolder> importQueued(
+      CaptureScope scope, Json identity, Json record) async {
+    if (!scope.accepts(identity)) throw StateError('Wrong assignment');
+    final id = (identity['id'] ?? '').toString().trim();
+    if (id.isEmpty) throw StateError('Candidate ID is required');
+    final f = folder(scope, id);
+    if (await f.pending) return f;
+    final existing = await f.read('candidate');
+    if (existing == null) {
+      await f._save('candidate', {
+        ...identity,
+        'startedAt': DateTime.now().toUtc().toIso8601String(),
+        'recoveredFromPhoneCopy': true,
+      });
+    } else if (existing['id'] != identity['id']) {
+      throw StateError('Candidate identity has changed');
+    }
+    await f.submit(record);
+    return f;
+  }
 }
 
 class CaptureFolder {
@@ -289,5 +341,44 @@ class CaptureFolder {
   /// both original captures and the exact submission available on the device.
   Future<void> acknowledge() async {
     await _active.rename(p.join(_dir.path, 'submitted-${const Uuid().v4()}'));
+  }
+
+  /// Reads capture/clientSync IDs from already-acknowledged `submitted-*`
+  /// directories for this candidate without modifying them.
+  Future<Set<String>> submittedIds() async {
+    final ids = <String>{};
+    if (!await _dir.exists()) return ids;
+    await for (final entry in _dir.list(followLinks: false)) {
+      if (entry is! Directory) continue;
+      final name = p.basename(entry.path);
+      if (!name.startsWith('submitted-')) continue;
+      try {
+        final candFile = File(p.join(entry.path, 'candidate.bin'));
+        if (await candFile.exists()) {
+          final cand = await _store._read(candFile, _context('candidate'));
+          final header = cand?['header'];
+          if (header is Map) {
+            final cid = (header['clientSyncId'] ?? header['captureId'] ?? '')
+                .toString()
+                .trim();
+            if (cid.isNotEmpty) {
+              ids.add(cid);
+              continue;
+            }
+          }
+        }
+        final subFile = File(p.join(entry.path, 'submission.bin'));
+        if (await subFile.exists()) {
+          final sub = await _store._read(subFile, _context('submission'));
+          final cid = (sub?['clientSyncId'] ?? sub?['captureId'] ?? '')
+              .toString()
+              .trim();
+          if (cid.isNotEmpty) ids.add(cid);
+        }
+      } catch (_) {
+        // Ignore an unreadable archive folder; never break sync reconciliation.
+      }
+    }
+    return ids;
   }
 }

@@ -377,4 +377,202 @@ class PhoneCopy {
     final name = value.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     return name.isEmpty ? 'unknown' : name;
   }
+
+  /// Scans internal storage `SecureExam` folders matching [scope] (exact role,
+  /// user, exam, center and shift). Returns empty on missing permissions or
+  /// unreadable folders — never throws and never crosses session boundaries.
+  static Future<List<PhoneCopyRecord>> scanMatchingCopies(
+    CaptureScope scope, {
+    Iterable<Directory>? rootsOverride,
+  }) async {
+    if (!scope.valid) return const [];
+    final roots = <Directory>[];
+    if (rootsOverride != null) {
+      roots.addAll(rootsOverride);
+    } else {
+      try {
+        final volume = await _volume();
+        if (volume != null) {
+          roots.add(Directory(p.join(volume.path, rootName)));
+          roots.add(Directory(p.join(volume.path, 'Documents', rootName)));
+        } else {
+          final docs = await getApplicationDocumentsDirectory();
+          roots.add(Directory(p.join(docs.path, rootName)));
+        }
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    final role = scope.role.isEmpty
+        ? 'User'
+        : scope.role[0].toUpperCase() + scope.role.substring(1);
+    final accountFolderName = '${role}_${_safe(scope.user)}';
+    final seenPaths = <String>{};
+    final byKey = <String, PhoneCopyRecord>{};
+
+    for (final root in roots) {
+      if (!seenPaths.add(p.normalize(root.path))) continue;
+      final accountDir = Directory(p.join(root.path, accountFolderName));
+      List<FileSystemEntity> entries;
+      try {
+        if (!await accountDir.exists()) continue;
+        entries = await accountDir.list(followLinks: false).toList();
+      } on FileSystemException {
+        continue;
+      } catch (_) {
+        continue;
+      }
+
+      for (final entity in entries) {
+        if (entity is! Directory) continue;
+        final rec = await _readCopyFolder(entity, scope);
+        if (rec == null) continue;
+        final dedupKey = '${rec.candidateId}|${rec.captureId}';
+        final existing = byKey[dedupKey];
+        if (existing == null) {
+          byKey[dedupKey] = rec;
+        } else if (_preferCopy(rec, existing)) {
+          byKey[dedupKey] = rec;
+        }
+      }
+    }
+    return byKey.values.toList();
+  }
+
+  static bool _preferCopy(PhoneCopyRecord candidate, PhoneCopyRecord current) {
+    bool isDone(CopyState s) =>
+        s == CopyState.synced || s == CopyState.alreadyOnServer;
+    if (isDone(candidate.state) && !isDone(current.state)) return true;
+    if (isDone(current.state) && !isDone(candidate.state)) return false;
+    final a = candidate.updatedAt;
+    final b = current.updatedAt;
+    if (a != null && b != null) return a.isAfter(b);
+    return a != null && b == null;
+  }
+
+  static Future<PhoneCopyRecord?> _readCopyFolder(
+      Directory folder, CaptureScope scope) async {
+    try {
+      final statusFile = File(p.join(folder.path, 'status.json'));
+      final uploadFile = File(p.join(folder.path, 'upload.json'));
+      if (!await statusFile.exists() || !await uploadFile.exists()) return null;
+
+      final statusRaw = jsonDecode(await statusFile.readAsString());
+      if (statusRaw is! Map) return null;
+      final status = Map<String, dynamic>.from(statusRaw);
+
+      final candidateId = (status['candidateId'] ?? '').toString().trim();
+      final rollNo = (status['rollNo'] ?? '').toString().trim();
+      final examId = (status['examId'] ?? '').toString().trim();
+      final centerId = (status['centerId'] ?? '').toString().trim();
+      final shiftId = (status['shiftId'] ?? '').toString().trim();
+      final captureId = (status['captureId'] ?? '').toString().trim();
+      final stateName = (status['state'] ?? '').toString().trim();
+
+      if (candidateId.isEmpty || captureId.isEmpty) return null;
+      if (examId != scope.exam || centerId != scope.center) return null;
+      if (scope.shift.isNotEmpty && shiftId != scope.shift) return null;
+
+      final state = CopyState.values.firstWhere(
+        (s) => s.name == stateName,
+        orElse: () => CopyState.draft,
+      );
+      if (state == CopyState.draft) return null;
+
+      final uploadRaw = jsonDecode(await uploadFile.readAsString());
+      if (uploadRaw is! Map) return null;
+      final body = Map<String, dynamic>.from(uploadRaw);
+
+      // Verify payload identity strictly matches status.json metadata.
+      if (scope.role == 'operator') {
+        final list = body['attendance_data'];
+        if (list is! List || list.length != 1 || list.single is! Map) {
+          return null;
+        }
+        final item = list.single as Map;
+        if ((item['studentId'] ?? '').toString().trim() != candidateId) {
+          return null;
+        }
+      } else if (scope.role == 'verifier') {
+        final list = body['items'];
+        if (list is! List || list.length != 1 || list.single is! Map) {
+          return null;
+        }
+        final item = list.single as Map;
+        if ((item['candidateId'] ?? '').toString().trim() != candidateId) {
+          return null;
+        }
+        if ((item['clientSyncId'] ?? '').toString().trim() != captureId) {
+          return null;
+        }
+      } else {
+        return null;
+      }
+
+      return PhoneCopyRecord(
+        folder: folder,
+        candidateId: candidateId,
+        rollNo: rollNo,
+        examId: examId,
+        centerId: centerId,
+        shiftId: shiftId,
+        captureId: captureId,
+        state: state,
+        body: body,
+        updatedAt: DateTime.tryParse((status['updatedAt'] ?? '').toString()),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// A validated candidate folder discovered in internal storage (`SecureExam`).
+class PhoneCopyRecord {
+  final Directory folder;
+  final String candidateId;
+  final String rollNo;
+  final String examId;
+  final String centerId;
+  final String shiftId;
+  final String captureId;
+  final CopyState state;
+  final Json body;
+  final DateTime? updatedAt;
+
+  const PhoneCopyRecord({
+    required this.folder,
+    required this.candidateId,
+    required this.rollNo,
+    required this.examId,
+    required this.centerId,
+    required this.shiftId,
+    required this.captureId,
+    required this.state,
+    required this.body,
+    this.updatedAt,
+  });
+
+  /// Atomically updates `status.json` without modifying `upload.json` or images.
+  Future<void> markState(CopyState newState) async {
+    if (state == newState) return;
+    try {
+      await PhoneCopy._replace(
+        File(p.join(folder.path, 'status.json')),
+        utf8.encode(const JsonEncoder.withIndent('  ').convert({
+          'candidateId': candidateId,
+          'rollNo': rollNo,
+          'examId': examId,
+          'centerId': centerId,
+          'shiftId': shiftId,
+          'captureId': captureId,
+          'state': newState.name,
+          'updatedAt': DateTime.now().toIso8601String(),
+        })),
+      );
+    } catch (_) {
+      // Never let a mirror status update fail an upload or sync.
+    }
+  }
 }

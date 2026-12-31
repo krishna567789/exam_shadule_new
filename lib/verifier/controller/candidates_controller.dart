@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import '../models/candidate.dart';
 import '../services/api_service.dart';
+import '../services/sync_service.dart';
 import '../../controller/base_controller.dart';
 import '../../services/capture_store.dart';
 import '../../services/admit_card.dart';
@@ -57,6 +58,58 @@ class VerifierCandidatesController extends BaseController {
         'centerId': c.centerId.isEmpty ? scope.center : c.centerId,
       };
 
+  bool isPendingSync(String candidateId) {
+    if (!Get.isRegistered<VerifierSyncService>()) return false;
+    return Get.find<VerifierSyncService>()
+        .pending
+        .any((p) => p.candidateId == candidateId);
+  }
+
+  /// Overlays locally queued submissions onto the roster so refreshing while
+  /// offline never reverts a just-submitted candidate back to PENDING.
+  void applyPendingOverlay() {
+    if (!Get.isRegistered<VerifierSyncService>() || candidates.isEmpty) return;
+    final queued = Get.find<VerifierSyncService>().pending;
+    if (queued.isEmpty) return;
+    final byCandidate = {for (final p in queued) p.candidateId: p};
+    bool changed = false;
+    for (int i = 0; i < candidates.length; i++) {
+      final c = candidates[i];
+      final local = byCandidate[c.id];
+      if (local == null) continue;
+      if (c.status.toLowerCase() != local.verificationStatus.toLowerCase()) {
+        candidates[i] = Candidate(
+          id: c.id,
+          examId: c.examId,
+          examName: c.examName,
+          examCode: c.examCode,
+          rollNo: c.rollNo,
+          studentId: c.studentId,
+          applicationId: c.applicationId,
+          registrationNo: c.registrationNo,
+          barcode: c.barcode,
+          name: c.name,
+          fatherName: c.fatherName,
+          motherName: c.motherName,
+          mobile: c.mobile,
+          email: c.email,
+          photo: c.photo,
+          centerId: c.centerId,
+          centerCode: c.centerCode,
+          centerName: c.centerName,
+          centerDistrict: c.centerDistrict,
+          status: local.verificationStatus,
+          attendanceReportId: c.attendanceReportId,
+          lastVerifiedAt: local.createdAt,
+          biometricObj: c.biometric,
+          verificationBiometric: c.verificationBiometric,
+        );
+        changed = true;
+      }
+    }
+    if (changed) candidates.refresh();
+  }
+
   Future<void> _restore(CaptureScope scope) async {
     if (_loadedFor == scope.key) return;
     resetSession();
@@ -64,6 +117,7 @@ class VerifierCandidatesController extends BaseController {
     if (CaptureScope.verifier().key != scope.key || _loadedFor == scope.key)
       return;
     candidates.assignAll(rows.where(scope.accepts).map(Candidate.fromJson));
+    applyPendingOverlay();
     _loadedFor = scope.key;
     usingCache.value = candidates.isNotEmpty;
   }
@@ -86,6 +140,7 @@ class VerifierCandidatesController extends BaseController {
       final rows = _rows(jsonDecode(res.body)).where(scope.accepts).toList();
       candidates.assignAll(
           rows.map(Candidate.fromJson).where((c) => c.id.isNotEmpty));
+      applyPendingOverlay();
       _loadedFor = scope.key;
       usingCache.value = false;
       try {

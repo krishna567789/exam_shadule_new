@@ -9,6 +9,7 @@ import 'utils/app_theme.dart';
 import 'services/api_service.dart';
 import 'services/storage_service.dart';
 import 'services/notification_service.dart';
+import 'controller/dashboard_controller.dart';
 import 'controller/device_info_controller.dart';
 import 'verifier/services/api_service.dart';
 import 'verifier/services/storage_service.dart';
@@ -25,13 +26,11 @@ import 'package:google_fonts/google_fonts.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
-
   // 1. Initialize Persistent Storages
   await NotificationService().init();
   await Hive.initFlutter();
   await Hive.openBox('candidates_box');
   final vsePendingBox = await Hive.openBox('vse_pending_sync_box');
-
   // 2. Register StorageService FIRST so it can be found by others
   final storageService = StorageService();
   await storageService.init();
@@ -64,6 +63,9 @@ void main() async {
 
   Widget home;
   if (isLoggedIn) {
+    if (!Get.isRegistered<DashboardController>()) {
+      Get.put(DashboardController());
+    }
     home = const SessionSetupScreen();
   } else if (vseLoggedIn) {
     home = vseProfileDone
@@ -72,7 +74,6 @@ void main() async {
   } else {
     home = const LoginScreen();
   }
-
   runApp(SecureExamApp(home: home));
 }
 

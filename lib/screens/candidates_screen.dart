@@ -801,10 +801,22 @@ class _CandidatesScreenState extends State<CandidatesScreen> {
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (isPresent && student['syncFailed'] == true)
-                                        const Padding(
-                                          padding: EdgeInsets.only(right: 4.0),
-                                          child: Icon(Icons.sync_problem, color: Colors.red, size: 14),
+                                      if (isPresent)
+                                        Padding(
+                                          padding: const EdgeInsets.only(right: 4.0),
+                                          child: Icon(
+                                            student['syncStatus'] == true
+                                                ? Icons.cloud_done
+                                                : (student['syncFailed'] == true
+                                                    ? Icons.sync_problem
+                                                    : Icons.cloud_upload),
+                                            color: student['syncStatus'] == true
+                                                ? const Color(0xFF10B981)
+                                                : (student['syncFailed'] == true
+                                                    ? Colors.red
+                                                    : Colors.amber.shade700),
+                                            size: 14,
+                                          ),
                                         ),
                                       Text(
                                         !isPresent ? 'ABSENT' : 'PRESENT',

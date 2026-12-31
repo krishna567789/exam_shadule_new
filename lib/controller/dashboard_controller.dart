@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'package:exam_shadule_new/services/storage_service.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:intl/intl.dart';
 import '../services/capture_store.dart';
 import '../services/phone_copy.dart';
 import '../services/sync_ack.dart';
@@ -13,8 +14,9 @@ import '../models/operator_profile_model.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart';
 
-class DashboardController extends GetxController {
+class DashboardController extends GetxController with WidgetsBindingObserver {
   final RxBool isLoading = false.obs;
+  final RxBool isSyncing = false.obs;
   final RxString centerName = ''.obs;
   final RxString centerCode = ''.obs;
   final RxString examName = ''.obs;
@@ -46,32 +48,81 @@ class DashboardController extends GetxController {
   final RxInt localPresent = 0.obs;
   final RxInt localAbsent = 0.obs;
 
+  // Auto-Sync Observability
+  final RxInt pendingSyncCount = 0.obs;
+  final RxInt syncedCount = 0.obs;
+  final RxInt failedSyncCount = 0.obs;
+  final RxInt recoveredFromStorageCount = 0.obs;
+  final RxString lastSyncTime = ''.obs;
+  final RxString lastSyncError = ''.obs;
+
   StreamSubscription<List<ConnectivityResult>>? _connectivitySubscription;
   bool _isBackgroundSyncRunning = false;
   bool _runAgain = false;
+  bool _runAgainIgnoreBackoff = false;
   Timer? _retry;
+  Future<void>? _profileReady;
+  int _consecutiveFailures = 0;
+  DateTime? _nextRetryAt;
+  bool _observerAttached = false;
 
   @override
   void onInit() {
     super.onInit();
+    try {
+      WidgetsBinding.instance.addObserver(this);
+      _observerAttached = true;
+    } catch (_) {}
     getStoredData();
-    fetchOperatorProfile();
+    _profileReady = fetchOperatorProfile();
     _initConnectivityListener();
-    backgroundSync();
-    _retry =
-        Timer.periodic(const Duration(minutes: 2), (_) => backgroundSync());
+    unawaited(_initialSync());
+    _retry = Timer.periodic(
+        const Duration(minutes: 2), (_) => _sync(manual: false, respectBackoff: true));
+  }
+
+  Future<void> _initialSync() async {
+    await _awaitRegistrarIfNeeded();
+    if (!isClosed) await backgroundSync(ignoreBackoff: true);
+  }
+
+  Future<void> _awaitRegistrarIfNeeded() async {
+    final registrar =
+        StorageService.to.getString(StorageService.keyRegistrarId)?.trim() ??
+            '';
+    final pendingProfile = _profileReady;
+    if (registrar.isEmpty && pendingProfile != null) {
+      try {
+        await pendingProfile.timeout(const Duration(seconds: 6));
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      backgroundSync(ignoreBackoff: true);
+    }
   }
 
   void _initConnectivityListener() {
     _connectivitySubscription = Connectivity()
         .onConnectivityChanged
         .listen((List<ConnectivityResult> results) {
-      if (results.any((r) => r != ConnectivityResult.none)) backgroundSync();
+      if (results.any((r) => r != ConnectivityResult.none)) {
+        backgroundSync(ignoreBackoff: true);
+      }
     });
   }
 
   @override
   void onClose() {
+    if (_observerAttached) {
+      try {
+        WidgetsBinding.instance.removeObserver(this);
+      } catch (_) {}
+      _observerAttached = false;
+    }
     _retry?.cancel();
     _connectivitySubscription?.cancel();
     super.onClose();
@@ -270,11 +321,226 @@ class DashboardController extends GetxController {
   }
 
   void refreshLocalStats() {
-    var box = Hive.box('candidates_box');
+    if (!Hive.isBoxOpen('candidates_box')) return;
+    final box = Hive.box('candidates_box');
+    int present = 0;
+    int synced = 0;
+    int pending = 0;
+    int failed = 0;
+    for (final raw in box.values) {
+      if (raw is! Map) continue;
+      if (raw['attendanceStatus'] == true) {
+        present++;
+        if (raw['syncStatus'] == true) {
+          synced++;
+        } else {
+          pending++;
+          if (raw['syncFailed'] == true) failed++;
+        }
+      }
+    }
     localTotal.value = box.length;
-    localPresent.value =
-        box.values.where((s) => (s as Map)['attendanceStatus'] == true).length;
-    localAbsent.value = localTotal.value - localPresent.value;
+    localPresent.value = present;
+    localAbsent.value = localTotal.value - present;
+    syncedCount.value = synced;
+    pendingSyncCount.value = pending;
+    failedSyncCount.value = failed;
+  }
+
+  String _formatSyncClock(DateTime dt) => DateFormat('hh:mm a').format(dt);
+
+  Json? _operatorStudentFromPhoneCopy(
+      CaptureScope scope, PhoneCopyRecord copy, Map? existingRow) {
+    final list = copy.body['attendance_data'];
+    if (list is! List || list.length != 1 || list.single is! Map) return null;
+    final report = Map<String, dynamic>.from(list.single as Map);
+    final studentId = (report['studentId'] ?? '').toString().trim();
+    if (studentId.isEmpty || studentId != copy.candidateId) return null;
+    String withDataUri(dynamic raw, String mime) {
+      final text = (raw ?? '').toString().trim();
+      if (text.isEmpty || text.startsWith('http') || text.startsWith('data:')) {
+        return text;
+      }
+      return 'data:$mime;base64,$text';
+    }
+
+    final merged = <String, dynamic>{
+      if (existingRow != null) ...Map<String, dynamic>.from(existingRow),
+      'id': studentId,
+      'rollNo': (report['rollno'] ?? copy.rollNo).toString(),
+      'name': (report['name'] ?? existingRow?['name'] ?? '').toString(),
+      'applicationId':
+          (report['applicationId'] ?? existingRow?['applicationId'] ?? '')
+              .toString(),
+      'examId': scope.exam,
+      'centerId': scope.center,
+      if (scope.shift.isNotEmpty) 'shiftId': scope.shift,
+      'attendanceStatus': true,
+      'biometricStatus': true,
+      'syncStatus': false,
+      'syncFailed': false,
+      'captureId': copy.captureId,
+      'captureScope': scope.key,
+      'attendanceTime':
+          (report['attendanceTime'] ?? report['biometricTime'] ?? '').toString(),
+      'biometricTime':
+          (report['biometricTime'] ?? report['attendanceTime'] ?? '').toString(),
+      if (report['capturedDevice'] != null)
+        'capturedDevice': report['capturedDevice'].toString(),
+      if (report['photo'] != null && report['photo'].toString().trim().isNotEmpty)
+        'livePhotoBase64': withDataUri(report['photo'], 'image/jpeg'),
+      if (report['left_thumbnail'] != null &&
+          report['left_thumbnail'].toString().trim().isNotEmpty)
+        'leftThumbBase64': withDataUri(report['left_thumbnail'], 'image/png'),
+      if (report['right_thumbnail'] != null &&
+          report['right_thumbnail'].toString().trim().isNotEmpty)
+        'rightThumbBase64': withDataUri(report['right_thumbnail'], 'image/png'),
+      if (report['biometricData'] is Map)
+        'biometricData': Map<String, dynamic>.from(report['biometricData']),
+      if (report['biometricTemplate'] != null)
+        'biometricTemplate': report['biometricTemplate'].toString(),
+    };
+    return merged;
+  }
+
+  /// Reconciles Hive against `CaptureStore` (`queued` + `submitted-*`) and
+  /// internal storage `SecureExam` folders strictly within [scope].
+  /// Returns the number of orphaned pending records recovered from storage.
+  Future<int> _reconcileLocalAndStorage({
+    required CaptureStore store,
+    required CaptureScope scope,
+    required Box box,
+    required List<CaptureFolder> queuedFolders,
+    required bool Function() active,
+  }) async {
+    int recovered = 0;
+    String idOf(Map row) => (row['id'] ?? row['_id'] ?? '').toString();
+    int indexFor(String id) {
+      for (int i = 0; i < box.length; i++) {
+        final item = box.getAt(i) as Map;
+        if (idOf(item) == id && scope.accepts(item)) return i;
+      }
+      return -1;
+    }
+
+    final submittedIds = await store.submittedCaptureIds(scope);
+    if (!active()) return 0;
+
+    final queuedCaptureIds = <String>{};
+    for (final folder in queuedFolders) {
+      try {
+        final sub = await folder.read('submission');
+        if (sub == null) continue;
+        final cid = (sub['captureId'] ?? '').toString().trim();
+        if (cid.isNotEmpty) queuedCaptureIds.add(cid);
+        final sid = idOf(sub);
+        final idx = sid.isEmpty ? -1 : indexFor(sid);
+        if (idx >= 0) {
+          final current = box.getAt(idx) as Map;
+          if (current['attendanceStatus'] != true ||
+              current['captureId'] != sub['captureId'] ||
+              current['captureBackup'] == null) {
+            final summary = await folder.operatorRow(sub);
+            if (active() && indexFor(sid) == idx) {
+              await box.putAt(idx, summary);
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Repair Hive rows whose exact captureId was already acknowledged in CaptureStore.
+    final syncedCaptureIds = <String>{...submittedIds};
+    for (int i = 0; i < box.length; i++) {
+      final row = box.getAt(i) as Map;
+      if (!scope.accepts(row)) continue;
+      final cid = (row['captureId'] ?? '').toString().trim();
+      if (row['syncStatus'] == true && cid.isNotEmpty) {
+        syncedCaptureIds.add(cid);
+      } else if (cid.isNotEmpty &&
+          submittedIds.contains(cid) &&
+          !queuedCaptureIds.contains(cid)) {
+        final updated = Json.from(row)
+          ..addAll({
+            'attendanceStatus': true,
+            'biometricStatus': true,
+            'syncStatus': true,
+            'syncFailed': false,
+          });
+        await box.putAt(i, updated);
+      }
+    }
+
+    // Match internal storage SecureExam copies strictly scoped to this session.
+    final copies = await PhoneCopy.scanMatchingCopies(scope);
+    if (!active()) return 0;
+    for (final copy in copies) {
+      if (!active()) break;
+      if (copy.state == CopyState.pending) {
+        if (syncedCaptureIds.contains(copy.captureId)) {
+          await copy.markState(CopyState.synced);
+          continue;
+        }
+        if (queuedCaptureIds.contains(copy.captureId)) continue;
+        final idx = indexFor(copy.candidateId);
+        final existing = idx >= 0 ? box.getAt(idx) as Map : null;
+        if (existing != null &&
+            existing['syncStatus'] == true &&
+            existing['captureId'] == copy.captureId) {
+          await copy.markState(CopyState.synced);
+          continue;
+        }
+        final student = _operatorStudentFromPhoneCopy(scope, copy, existing);
+        if (student == null) continue;
+        try {
+          final imported = await store.importQueued(
+              scope,
+              {
+                'id': copy.candidateId,
+                'rollNo': copy.rollNo,
+                'examId': scope.exam,
+                'centerId': scope.center,
+                if (scope.shift.isNotEmpty) 'shiftId': scope.shift,
+              },
+              student);
+          queuedFolders.add(imported);
+          queuedCaptureIds.add(copy.captureId);
+          recovered++;
+          if (idx >= 0) {
+            final summary = await imported.operatorRow(student);
+            if (active() && indexFor(copy.candidateId) == idx) {
+              await box.putAt(idx, summary);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+    return recovered;
+  }
+
+  /// Overlays local queued/submitted captures right after a roster refresh.
+  Future<void> reconcileLocalOnly() async {
+    final session = StorageService.to;
+    final scope = CaptureScope.operator();
+    if (!session.isLoggedIn() || !scope.valid) return;
+    bool active() =>
+        !isClosed &&
+        session.isLoggedIn() &&
+        CaptureScope.operator().key == scope.key;
+    try {
+      final box = Hive.box('candidates_box');
+      final store = await CaptureStore.instance;
+      final queued = await store.queued(scope).toList();
+      final recovered = await _reconcileLocalAndStorage(
+        store: store,
+        scope: scope,
+        box: box,
+        queuedFolders: queued,
+        active: active,
+      );
+      if (recovered > 0) recoveredFromStorageCount.value += recovered;
+      refreshLocalStats();
+    } catch (_) {}
   }
 
   String _cleanBase64(dynamic raw) {
@@ -444,12 +710,28 @@ class DashboardController extends GetxController {
     };
   }
 
-  Future<void> backgroundSync() => _sync(manual: false);
-  Future<void> syncAndUploadData() => _sync(manual: true);
+  Future<void> backgroundSync({bool ignoreBackoff = false}) =>
+      _sync(manual: false, ignoreBackoff: ignoreBackoff);
+  Future<void> syncAndUploadData() =>
+      _sync(manual: true, ignoreBackoff: true);
 
-  Future<void> _sync({required bool manual}) async {
+  Future<void> _sync({
+    required bool manual,
+    bool ignoreBackoff = false,
+    bool respectBackoff = false,
+  }) async {
     if (_isBackgroundSyncRunning) {
       _runAgain = true;
+      if (ignoreBackoff || manual || !respectBackoff) {
+        _runAgainIgnoreBackoff = true;
+      }
+      return;
+    }
+    if (respectBackoff &&
+        !manual &&
+        !ignoreBackoff &&
+        _nextRetryAt != null &&
+        DateTime.now().isBefore(_nextRetryAt!)) {
       return;
     }
     final session = StorageService.to;
@@ -463,12 +745,25 @@ class DashboardController extends GetxController {
         session.getToken() == token &&
         CaptureScope.operator().key == scope.key;
     _isBackgroundSyncRunning = true;
+    isSyncing.value = true;
     isLoading.value = manual;
-    int success = 0, failed = 0, already = 0;
+    int success = 0, failed = 0, already = 0, recovered = 0;
     String reason = '';
     try {
+      await _awaitRegistrarIfNeeded();
+      if (!active()) return;
       final box = Hive.box('candidates_box');
       final store = await CaptureStore.instance;
+      final queued = await store.queued(scope).toList();
+      recovered = await _reconcileLocalAndStorage(
+        store: store,
+        scope: scope,
+        box: box,
+        queuedFolders: queued,
+        active: active,
+      );
+      if (recovered > 0) recoveredFromStorageCount.value += recovered;
+
       final work = <String>{};
       String idOf(Map row) => (row['id'] ?? row['_id'] ?? '').toString();
       // Legacy Hive-only records stay retryable during an upgrade.
@@ -488,10 +783,15 @@ class DashboardController extends GetxController {
           work.add(idOf(row));
         }
       }
-      final queued = await store.queued(scope).toList();
+      refreshLocalStats();
       if (queued.isEmpty && work.isEmpty) {
-        if (manual && active())
+        _consecutiveFailures = 0;
+        _nextRetryAt = null;
+        lastSyncError.value = '';
+        lastSyncTime.value = _formatSyncClock(DateTime.now());
+        if (manual && active()) {
           Get.snackbar('All synced', 'No pending attendance.');
+        }
         return;
       }
       final total = queued.length > work.length ? queued.length : work.length;
@@ -518,8 +818,9 @@ class DashboardController extends GetxController {
             index >= 0 &&
             (box.getAt(index) as Map)['captureId'] != student['captureId']) {
           final summary = await folder.operatorRow(student);
-          if (active() && indexFor(id) == index)
+          if (active() && indexFor(id) == index) {
             await box.putAt(index, summary);
+          }
         }
         try {
           final count = (success + already + failed).clamp(0, total);
@@ -613,9 +914,31 @@ class DashboardController extends GetxController {
         }
       }
       if (!active()) return;
+      lastSyncTime.value = _formatSyncClock(DateTime.now());
+      if (failed > 0) {
+        _consecutiveFailures++;
+        final minutes = (1 << _consecutiveFailures).clamp(2, 15);
+        _nextRetryAt = DateTime.now().add(Duration(minutes: minutes));
+        lastSyncError.value =
+            reason.isNotEmpty ? reason : '$failed record(s) awaiting retry';
+      } else {
+        _consecutiveFailures = 0;
+        _nextRetryAt = null;
+        lastSyncError.value = '';
+      }
       refreshLocalStats();
-      if (manual)
-        Get.snackbar('Attendance sync', '$success uploaded · $failed pending${already == 0 ? '' : '\n$already already on the server, new capture kept on this phone only'}${reason.isEmpty ? '' : '\n$reason'}');
+      if (manual) {
+        final recoveredNote =
+            recovered > 0 ? '\n$recovered recovered from internal storage' : '';
+        final alreadyNote = already == 0
+            ? ''
+            : '\n$already already on the server, new capture kept on this phone only';
+        final reasonNote = reason.isEmpty ? '' : '\n$reason';
+        Get.snackbar(
+          'Attendance sync',
+          '$success uploaded · $failed pending$recoveredNote$alreadyNote$reasonNote',
+        );
+      }
       try {
         if (failed == 0 && success > 0) {
           await NotificationService().showSuccessNotification();
@@ -624,14 +947,22 @@ class DashboardController extends GetxController {
         }
       } catch (_) {}
     } catch (_) {
-      if (manual && active())
+      lastSyncError.value = 'Check local storage and retry.';
+      if (manual && active()) {
         Get.snackbar('Sync incomplete', 'Check local storage and retry.');
+      }
     } finally {
       _isBackgroundSyncRunning = false;
+      isSyncing.value = false;
       isLoading.value = false;
       if (_runAgain && active()) {
+        final ignore = _runAgainIgnoreBackoff;
         _runAgain = false;
-        unawaited(backgroundSync());
+        _runAgainIgnoreBackoff = false;
+        unawaited(backgroundSync(ignoreBackoff: ignore));
+      } else {
+        _runAgain = false;
+        _runAgainIgnoreBackoff = false;
       }
     }
   }
